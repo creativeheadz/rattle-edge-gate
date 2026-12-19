@@ -1,0 +1,144 @@
+-- The proofs of the gate's goals.
+--
+-- `Calls` says what one more system call does to the claim, and `Verdict` ties the claim to what
+-- the `rule` crate proves of the rule. Neither cites a goal, so `antt` can check them without
+-- Rattle, as `theory/` does. The answers below fit those lemmas to the code.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+mod Calls
+mod Verdict
+
+from Prim.Native.Nat use ℕ
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
+from Rattle.gate.crate.needs use
+    main-read_head-always-goal, main-returns-goal, main-write_all-always-goal,
+    read_head-read-count-always-goal, read_head-reading-preserved-goal,
+    read_head-returns-then-count-eq0-goal, read_head-returns-then-is_complete-goal
+from Rattle.gate.crate.proofs.Calls use
+    read_more, read_nothing, reading_gates, still_reading, was_count, writing_gates, wrote_all
+from Rattle.gate.specs.Claim use Gating, HasRead
+from Rattle.rule.specs.Request use reply
+use Rattle.std.contracts as std_contracts
+from Rattle.std.specs.Lemmas.Claims use only_own
+from Rattle.std.specs.System.Env use Takes, bytes_of
+from Rattle.std.specs.System.Io use Transfers, WritesOn
+from RattleGenerated.Prelude use None, Option, Some
+from RattleIntegers.Integer use pos
+from RattleStatements.Proofs.OwnCalls use own_steps
+from native.List use drop, take
+from std.List use List, [], ◌++◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- An error's number, as `io::read` returns it.
+abbrev Errno : Type 0
+Errno = std_contracts.io-Errno-Value
+
+abbrev as_error : ℕ → Errno
+as_error code = record { field-0 = code }
+
+-- Taking the first argument leaves the others.
+less_one : (old new : List (List ℕ)) (taken : Option (List ℕ)) → Takes old taken new → drop 1 old ≡ new
+less_one _ _ (Some _) it = ap (drop 1) it
+less_one _ _ None it = ap (drop 1) it.0 ∙ sym it.1
+
+-- ---- Reading
+
+-- A read is one more call of a program that is only reading.
+pub read_head-read-count-always {𝓁} : read_head-read-count-always-goal {𝓁}
+read_head-read-count-always known = own_steps λ _ it. still_reading _ known.reading.invariant.0 it
+
+-- A read that gives nothing is the end of the input, and the head is all that was read.
+pub read_head-returns-then-count-eq0 {𝓁} : read_head-returns-then-count-eq0-goal {𝓁}
+read_head-returns-then-count-eq0 known =
+    let (it, starts, is_result) = known.read-count.ensures.io in
+    let answered =
+      was_count as_error it.call.result known.in_ok-count.field-0 (sym is_result ∙ known.in_ok-count.is) in
+    record {
+      plain = tt;
+      io =
+          read_nothing known.reading.head known.borrow-read.new known.reading.invariant.0 it starts
+            (answered ∙ ap pos known.if-count-eq0.is);
+    }
+
+-- A read that gives bytes adds them to the head, whether the head is then whole or not.
+pub read_head-returns-then-is_complete {𝓁} : read_head-returns-then-is_complete-goal {𝓁}
+read_head-returns-then-is_complete known =
+    let (it, starts, is_result) = known.read-count.ensures.io in
+    let count = known.in_ok-count.field-0 in
+    let answered = was_count as_error it.call.result count (sym is_result ∙ known.in_ok-count.is) in
+    let (clones, are_clones, grew) = known.extend_from_slice.ensures.value in
+    let copied : clones ≡ take count known.borrow-read.new =
+      equal_clones _ _ are_clones ∙ known.split_at.ensures.front in
+    record {
+      plain = tt;
+      io =
+          subst (HasRead known.read-count.io) (sym (grew ∙ ap (known.reading.head ++◌) copied))
+            (read_more known.reading.head known.borrow-read.new known.reading.invariant.0 it starts
+              count answered);
+    }
+
+pub read_head-reading-preserved {𝓁} : read_head-reading-preserved-goal {𝓁}
+read_head-reading-preserved known =
+    let (it, starts, is_result) = known.read-count.ensures.io in
+    let count = known.in_ok-count.field-0 in
+    let answered = was_count as_error it.call.result count (sym is_result ∙ known.in_ok-count.is) in
+    let (clones, are_clones, grew) = known.extend_from_slice.ensures.value in
+    let copied : clones ≡ take count known.borrow-read.new =
+      equal_clones _ _ are_clones ∙ known.split_at.ensures.front in
+    (subst (HasRead known.read-count.io) (sym (grew ∙ ap (known.reading.head ++◌) copied))
+        (read_more known.reading.head known.borrow-read.new known.reading.invariant.0 it starts count
+          answered),
+      known.read-count.ensures.plain.same_length ∙ known.reading.invariant.1)
+
+-- ---- The whole program
+
+-- While it reads, it is gating, since it has written nothing yet.
+pub main-read_head-always {𝓁} : main-read_head-always-goal {𝓁}
+main-read_head-always known = own_steps λ now reading. reading_gates _ now reading
+
+-- Each write is of what is left of the answer, and the rules are the arguments after the first.
+pub main-write_all-always {𝓁} : main-write_all-always-goal {𝓁}
+main-write_all-always known = own_steps λ now it.
+    let head = known.in-Ok.field-0 in
+    let rules = known.borrow-next_bytes.new in
+    let has_read : HasRead known.read_head.io head = rw known.in-Ok.is at known.read_head.ensures.io in
+    let is_reply : known.reply-answer.result.now ≡ reply rules head =
+      known.reply-answer.ensures.value ∙ ap (reply rules) known.as_slice.ensures.value in
+    let rules_are =
+      sym
+        (less_one _ _ (bytes_of known.next_bytes-_path.result) known.next_bytes-_path.ensures.value)
+      ∙ ap (drop 1) known.args-rules.ensures.value in
+    subst (λ given. Gating given now) rules_are
+      (writing_gates rules head has_read
+        (subst (λ bytes. WritesOn 1 bytes known.read_head.io now it.0) is_reply it.1))
+
+-- It ends with 0 only once `write_all` has written all of the answer.
+pub main-returns {𝓁} : main-returns-goal {𝓁}
+main-returns known _ ends = rw (only_own ends) (elim known.match-write_all.branch [
+  | inl way ↦
+      let head = known.in-Ok.field-0 in
+      let rules = known.borrow-next_bytes.new in
+      let has_read : HasRead known.read_head.io head = rw known.in-Ok.is at known.read_head.ensures.io in
+      let is_reply : known.reply-answer.result.now ≡ reply rules head =
+        known.reply-answer.ensures.value ∙ ap (reply rules) known.as_slice.ensures.value in
+      let rules_are =
+        sym
+          (less_one _ _ (bytes_of known.next_bytes-_path.result)
+            known.next_bytes-_path.ensures.value)
+        ∙ ap (drop 1) known.args-rules.ensures.value in
+      let wrote : WritesOn 1 (reply rules head) known.read_head.io known.write_all.io [] =
+        subst (λ bytes. WritesOn 1 bytes known.read_head.io known.write_all.io []) is_reply
+          (rw way.in-Ok-write_all.is at known.write_all.ensures.io) in
+      record {
+        plain = tt;
+        io =
+            inl (way.value-is, head,
+              subst (λ given. Transfers 0 1 known.write_all.io head (reply given head)) rules_are
+                (wrote_all rules head has_read wrote));
+      }
+  | inr way ↦ record { plain = tt; io = inr way.value-is }
+])

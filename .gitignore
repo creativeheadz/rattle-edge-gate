@@ -1,0 +1,6 @@
+/bazel-*
+/MODULE.bazel.lock
+/out/
+/compilers/stage*
+/theory/src/
+__pycache__/

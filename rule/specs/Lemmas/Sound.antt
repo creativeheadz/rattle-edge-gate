@@ -1,0 +1,76 @@
+-- Every head that the rule admits is as `Admitted` says.
+--
+-- So the rule admits nothing but a line of the right form, whose path stays where it starts
+-- whether its codes are read or not, and which starts with one of the rules.
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.rule.specs.Lemmas.Codes use decode_pieces
+from Rattle.rule.specs.Lemmas.Texts use
+    both, each_of_every, found_if_more, method_has, no_pair_if_tidy, path_is_rooted, path_letters,
+    path_pieces, rule_of, since_starts, split_at_first, split_at_mark, version_has_bytes, version_is
+from Rattle.rule.specs.Request use
+    admits, after, before, index_of, is_upper, is_visible, method_of, path_of, query_of, target_of,
+    utf8, version_of, well_formed
+from Rattle.rule.specs.Shape use Admitted, line_of
+from native.Bool use ltb-eq-true_iff
+from native.List use length
+from std.Bool use true
+from std.List use List, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+-- A well formed line is its four parts, with a space after the method and one before the version.
+pub line_parts : (line : List ℕ)
+    → well_formed line ≡ true
+    → line ≡ line_of (method_of line) (path_of line) (query_of line) (version_of line)
+line_parts line ok =
+    let (three, _) = both _ _ ok in
+    let (two, _) = both _ _ three in
+    let (versioned, _) = both _ _ two in
+    let rest = after b' ' line in
+    let second : index_of b' ' rest < length rest =
+      found_if_more b' ' rest (version_has_bytes (version_of line) versioned) in
+    let first : index_of b' ' line < length line = found_if_more b' ' line (omega only second) in
+    split_at_first b' ' line first
+    ∙ ap (λ text. method_of line ++ b' ' ∷ text)
+        (split_at_first b' ' rest second
+          ∙ ap (λ target. target ++ b' ' ∷ version_of line) (split_at_mark b'?' (target_of line)))
+
+pub admitted : (rules : List (List ℕ)) (head : List ℕ) → admits rules head ≡ true → Admitted rules head
+admitted rules head ok =
+    let line = before b'\n' head in
+    let (front, ruled) = both _ _ ok in
+    let (ended, formed) = both _ _ front in
+    let (three, seen) = both _ _ formed in
+    let (two, pathed) = both _ _ three in
+    let (versioned, lettered) = both _ _ two in
+    let found : index_of b'\n' head < length head = (ltb-eq-true_iff _ _).0 ended in
+    let (capitals, named) = method_has (method_of line) lettered in
+    let (rule, more, listed, starts) = rule_of rules line ruled in
+    let parts = line_parts line formed in
+    let (pieces, wrote, right, neat) = path_pieces (path_of line) pathed in
+    record {
+      method = method_of line;
+      path = path_of line;
+      query = query_of line;
+      version = version_of line;
+      rest = after b'\n' head;
+      parts = split_at_first b'\n' head found ∙ ap (λ text. text ++ b'\n' ∷ after b'\n' head) parts;
+      capitals = each_of_every is_upper (method_of line) capitals;
+      named = named;
+      rooted = path_is_rooted (path_of line) pathed;
+      pieces = pieces;
+      wrote = wrote;
+      right = right;
+      no_dots = no_pair_if_tidy b'.' 0 _ refl neat;
+      no_slashes = no_pair_if_tidy b'/' 0 _ refl neat;
+      lettered =
+        subst (λ text. utf8 0 0 text ≡ true) (decode_pieces (path_of line) pieces wrote right)
+          (path_letters (path_of line) pathed);
+      asked = since_starts b'?' (target_of line);
+      visible = each_of_every is_visible (query_of line) seen;
+      versioned = version_is (version_of line) versioned;
+      rule = rule;
+      more = more;
+      listed = listed;
+      starts = starts ∙ parts;
+    }

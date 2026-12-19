@@ -1,0 +1,36 @@
+-- What the program's system calls are. `main`'s contract cites these.
+
+from Prim.Native.Nat use ℕ
+from Rattle.rule.specs.Request use reply
+pub from Rattle.std.specs.System.Io use Own, all_calls
+from Rattle.std.specs.System.Io use Exchange, Transfers
+from native.List use drop
+from std.List use List, [], ◌++◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- The rules are the program's arguments, but for the first, which is its own path.
+abbrev pub rules_of : (arguments : List (List ℕ)) → List (List ℕ)
+rules_of arguments = drop 1 arguments
+
+-- The calls so far have read just this head from the input, and done nothing else.
+abbrev pub HasRead : List Exchange → (head : List ℕ) → Type 0
+HasRead calls head = Transfers 0 1 calls head []
+
+abbrev pub Reading : List Exchange → Type 0
+Reading calls = (head : List ℕ) × HasRead calls head
+
+-- The calls so far have read a head from the input and written to the output, and done nothing
+-- else. What they wrote is the start of the answer to that head.
+--
+-- So no byte of `allowed` is written for a head that the rule refuses.
+abbrev pub Gating : (rules : List (List ℕ)) → List Exchange → Type 0
+Gating rules calls =
+    (head written left : List ℕ)
+    × Transfers 0 1 calls head written
+    × (written ++ left ≡ reply rules head)
+
+-- It ends with 0 only once it has written the whole answer to all that it read.
+abbrev pub Exits : (rules : List (List ℕ)) (status : ℕ) → List Exchange → Type 0
+Exits rules status calls =
+    ((status ≡ 0) × (head : List ℕ) × Transfers 0 1 calls head (reply rules head)) ⊎ (status ≡ 1)

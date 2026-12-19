@@ -1,0 +1,424 @@
+-- Requests whose verdicts the checker computes. `refl` proves each one by running the rule, so this
+-- file fails to check if the rule ever gives another answer.
+--
+-- tools/examples.py writes this file. Edit its table, and run it again.
+
+from Prim.Native.Nat use ℕ
+from Rattle.rule.specs.Request use admits
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+-- `GET /health `
+abbrev rule_0 : List ℕ
+rule_0 = [ 71, 69, 84, 32, 47, 104, 101, 97, 108, 116, 104, 32 ]
+
+-- `POST /api/v2/agent/`
+abbrev rule_1 : List ℕ
+rule_1 = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47 ]
+
+abbrev pub rules : List (List ℕ)
+rules = [ rule_0, rule_1 ]
+
+-- An exact path, since the rule ends with a space.
+-- `GET /health HTTP/1.1\r\nHost: edge\r\n\r\n`
+abbrev health-head : List ℕ
+health-head = [ 71, 69, 84, 32, 47, 104, 101, 97, 108, 116, 104, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10,
+    72, 111, 115, 116, 58, 32, 101, 100, 103, 101, 13, 10, 13, 10 ]
+
+pub health : admits rules health-head ≡ true
+health = refl
+
+-- A path under a rule, with a query.
+-- `POST /api/v2/agent/checkin?id=7&name=a%20b HTTP/1.1\r\nHost: edge\r\n\r\n`
+abbrev checkin-head : List ℕ
+checkin-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 99, 104,
+    101, 99, 107, 105, 110, 63, 105, 100, 61, 55, 38, 110, 97, 109, 101, 61, 97, 37, 50, 48,
+    98, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 72, 111, 115, 116, 58, 32, 101, 100, 103,
+    101, 13, 10, 13, 10 ]
+
+pub checkin : admits rules checkin-head ≡ true
+checkin = refl
+
+-- HTTP/1.0 is a version too.
+-- `GET /health HTTP/1.0\r\n\r\n`
+abbrev old_version-head : List ℕ
+old_version-head = [ 71, 69, 84, 32, 47, 104, 101, 97, 108, 116, 104, 32, 72, 84, 84, 80, 47, 49, 46, 48, 13, 10,
+    13, 10 ]
+
+pub old_version : admits rules old_version-head ≡ true
+old_version = refl
+
+-- A clean request that no rule starts.
+-- `GET /admin HTTP/1.1\r\n\r\n`
+abbrev no_rule-head : List ℕ
+no_rule-head = [ 71, 69, 84, 32, 47, 97, 100, 109, 105, 110, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 13,
+    10 ]
+
+pub no_rule : admits rules no_rule-head ≡ false
+no_rule = refl
+
+-- The rule's space keeps `/healthz` out.
+-- `GET /healthz HTTP/1.1\r\n\r\n`
+abbrev longer_path-head : List ℕ
+longer_path-head = [ 71, 69, 84, 32, 47, 104, 101, 97, 108, 116, 104, 122, 32, 72, 84, 84, 80, 47, 49, 46, 49,
+    13, 10, 13, 10 ]
+
+pub longer_path : admits rules longer_path-head ≡ false
+longer_path = refl
+
+-- A rule names its method.
+-- `DELETE /api/v2/agent/7 HTTP/1.1\r\n\r\n`
+abbrev other_method-head : List ℕ
+other_method-head = [ 68, 69, 76, 69, 84, 69, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47,
+    55, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]
+
+pub other_method : admits rules other_method-head ≡ false
+other_method = refl
+
+-- A path that climbs out of its rule.
+-- `POST /api/v2/agent/../../admin HTTP/1.1\r\n\r\n`
+abbrev dot_dot-head : List ℕ
+dot_dot-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 46, 46,
+    47, 46, 46, 47, 97, 100, 109, 105, 110, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]
+
+pub dot_dot : admits rules dot_dot-head ≡ false
+dot_dot = refl
+
+-- The same in code. A code may not say a dot.
+-- `POST /api/v2/agent/%2e%2e/admin HTTP/1.1\r\n\r\n`
+abbrev coded_dots-head : List ℕ
+coded_dots-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 37, 50,
+    101, 37, 50, 101, 47, 97, 100, 109, 105, 110, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10,
+    13, 10 ]
+
+pub coded_dots : admits rules coded_dots-head ≡ false
+coded_dots = refl
+
+-- One dot as it is and one in code.
+-- `POST /api/v2/agent/.%2E/admin HTTP/1.1\r\n\r\n`
+abbrev half_coded_dots-head : List ℕ
+half_coded_dots-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 46, 37,
+    50, 69, 47, 97, 100, 109, 105, 110, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]
+
+pub half_coded_dots : admits rules half_coded_dots-head ≡ false
+half_coded_dots = refl
+
+-- A space in code, which a path may say.
+-- `POST /api/v2/agent/my%20file HTTP/1.1\r\n\r\n`
+abbrev coded_space-head : List ℕ
+coded_space-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 109, 121,
+    37, 50, 48, 102, 105, 108, 101, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]
+
+pub coded_space : admits rules coded_space-head ≡ true
+coded_space = refl
+
+-- Other bytes that print, in code with capital or small hex digits.
+-- `POST /api/v2/agent/a%2Bb%3a%40%7e HTTP/1.1\r\n\r\n`
+abbrev coded_signs-head : List ℕ
+coded_signs-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 97, 37,
+    50, 66, 98, 37, 51, 97, 37, 52, 48, 37, 55, 101, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13,
+    10, 13, 10 ]
+
+pub coded_signs : admits rules coded_signs-head ≡ true
+coded_signs = refl
+
+-- A rule is matched on the bytes as they are written, so its own part isn't in code.
+-- `GET /%68ealth HTTP/1.1\r\n\r\n`
+abbrev coded_rule-head : List ℕ
+coded_rule-head = [ 71, 69, 84, 32, 47, 37, 54, 56, 101, 97, 108, 116, 104, 32, 72, 84, 84, 80, 47, 49, 46, 49,
+    13, 10, 13, 10 ]
+
+pub coded_rule : admits rules coded_rule-head ≡ false
+coded_rule = refl
+
+-- A slash in code, which one application reads as a slash and another doesn't.
+-- `POST /api/v2/agent/a%2Fb HTTP/1.1\r\n\r\n`
+abbrev coded_slash-head : List ℕ
+coded_slash-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 97, 37,
+    50, 70, 98, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]
+
+pub coded_slash : admits rules coded_slash-head ≡ false
+coded_slash = refl
+
+-- A `%` in code, which would be a code again if it were read twice.
+-- `POST /api/v2/agent/%252e%252e/admin HTTP/1.1\r\n\r\n`
+abbrev coded_percent-head : List ℕ
+coded_percent-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 37, 50,
+    53, 50, 101, 37, 50, 53, 50, 101, 47, 97, 100, 109, 105, 110, 32, 72, 84, 84, 80, 47, 49,
+    46, 49, 13, 10, 13, 10 ]
+
+pub coded_percent : admits rules coded_percent-head ≡ false
+coded_percent = refl
+
+-- A backslash in code.
+-- `POST /api/v2/agent/..%5Cadmin HTTP/1.1\r\n\r\n`
+abbrev coded_backslash-head : List ℕ
+coded_backslash-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 46, 46,
+    37, 53, 67, 97, 100, 109, 105, 110, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]
+
+pub coded_backslash : admits rules coded_backslash-head ≡ false
+coded_backslash = refl
+
+-- A zero byte in code.
+-- `POST /api/v2/agent/a%00b HTTP/1.1\r\n\r\n`
+abbrev coded_zero-head : List ℕ
+coded_zero-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 97, 37,
+    48, 48, 98, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]
+
+pub coded_zero : admits rules coded_zero-head ≡ false
+coded_zero = refl
+
+-- A line feed in code.
+-- `POST /api/v2/agent/a%0d%0aX: y HTTP/1.1\r\n\r\n`
+abbrev coded_feed-head : List ℕ
+coded_feed-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 97, 37,
+    48, 100, 37, 48, 97, 88, 58, 32, 121, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]
+
+pub coded_feed : admits rules coded_feed-head ≡ false
+coded_feed = refl
+
+-- A letter outside ASCII, in code as UTF-8 writes it.
+-- `POST /api/v2/agent/caf%C3%A9 HTTP/1.1\r\n\r\n`
+abbrev coded_letter-head : List ℕ
+coded_letter-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 99, 97,
+    102, 37, 67, 51, 37, 65, 57, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]
+
+pub coded_letter : admits rules coded_letter-head ≡ true
+coded_letter = refl
+
+-- Letters of two, three and four bytes.
+-- `POST /api/v2/agent/%C8%9Bar%C4%83/%E2%82%AC/%F0%9F%98%80 HTTP/1.1\r\n\r\n`
+abbrev coded_letters-head : List ℕ
+coded_letters-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 37, 67,
+    56, 37, 57, 66, 97, 114, 37, 67, 52, 37, 56, 51, 47, 37, 69, 50, 37, 56, 50, 37, 65, 67,
+    47, 37, 70, 48, 37, 57, 70, 37, 57, 56, 37, 56, 48, 32, 72, 84, 84, 80, 47, 49, 46, 49,
+    13, 10, 13, 10 ]
+
+pub coded_letters : admits rules coded_letters-head ≡ true
+coded_letters = refl
+
+-- The same letter as it is. A path writes a byte past `~` in code.
+-- `POST /api/v2/agent/caf\xc3\xa9 HTTP/1.1\r\n\r\n`
+abbrev bare_letter-head : List ℕ
+bare_letter-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 99, 97,
+    102, 195, 169, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]
+
+pub bare_letter : admits rules bare_letter-head ≡ false
+bare_letter = refl
+
+-- A letter that the path's end cuts short.
+-- `POST /api/v2/agent/caf%C3 HTTP/1.1\r\n\r\n`
+abbrev half_letter-head : List ℕ
+half_letter-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 99, 97,
+    102, 37, 67, 51, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]
+
+pub half_letter : admits rules half_letter-head ≡ false
+half_letter = refl
+
+-- A letter with a slash between its bytes.
+-- `POST /api/v2/agent/caf%C3/%A9 HTTP/1.1\r\n\r\n`
+abbrev split_letter-head : List ℕ
+split_letter-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 99, 97,
+    102, 37, 67, 51, 47, 37, 65, 57, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]
+
+pub split_letter : admits rules split_letter-head ≡ false
+split_letter = refl
+
+-- A slash in two bytes, which UTF-8 doesn't allow and a loose reader takes.
+-- `POST /api/v2/agent/..%C0%AF..%C0%AFadmin HTTP/1.1\r\n\r\n`
+abbrev long_slash-head : List ℕ
+long_slash-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 46, 46,
+    37, 67, 48, 37, 65, 70, 46, 46, 37, 67, 48, 37, 65, 70, 97, 100, 109, 105, 110, 32, 72,
+    84, 84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]
+
+pub long_slash : admits rules long_slash-head ≡ false
+long_slash = refl
+
+-- Dots in two bytes each.
+-- `POST /api/v2/agent/%C0%AE%C0%AE/admin HTTP/1.1\r\n\r\n`
+abbrev long_dots-head : List ℕ
+long_dots-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 37, 67,
+    48, 37, 65, 69, 37, 67, 48, 37, 65, 69, 47, 97, 100, 109, 105, 110, 32, 72, 84, 84, 80,
+    47, 49, 46, 49, 13, 10, 13, 10 ]
+
+pub long_dots : admits rules long_dots-head ≡ false
+long_dots = refl
+
+-- A slash in three bytes.
+-- `POST /api/v2/agent/a%E0%80%AFb HTTP/1.1\r\n\r\n`
+abbrev longer_slash-head : List ℕ
+longer_slash-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 97, 37,
+    69, 48, 37, 56, 48, 37, 65, 70, 98, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]
+
+pub longer_slash : admits rules longer_slash-head ≡ false
+longer_slash = refl
+
+-- A slash in four bytes.
+-- `POST /api/v2/agent/a%F0%80%80%AFb HTTP/1.1\r\n\r\n`
+abbrev longest_slash-head : List ℕ
+longest_slash-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 97, 37,
+    70, 48, 37, 56, 48, 37, 56, 48, 37, 65, 70, 98, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13,
+    10, 13, 10 ]
+
+pub longest_slash : admits rules longest_slash-head ≡ false
+longest_slash = refl
+
+-- Half of a pair that UTF-16 uses, which is no letter.
+-- `POST /api/v2/agent/%ED%A0%80 HTTP/1.1\r\n\r\n`
+abbrev half_pair-head : List ℕ
+half_pair-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 37, 69,
+    68, 37, 65, 48, 37, 56, 48, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]
+
+pub half_pair : admits rules half_pair-head ≡ false
+half_pair = refl
+
+-- A number past the last letter that there is.
+-- `POST /api/v2/agent/%F4%90%80%80 HTTP/1.1\r\n\r\n`
+abbrev past_last-head : List ℕ
+past_last-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 37, 70,
+    52, 37, 57, 48, 37, 56, 48, 37, 56, 48, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]
+
+pub past_last : admits rules past_last-head ≡ false
+past_last = refl
+
+-- A byte that only goes on a letter, with no letter to go on.
+-- `POST /api/v2/agent/a%80b HTTP/1.1\r\n\r\n`
+abbrev stray_byte-head : List ℕ
+stray_byte-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 97, 37,
+    56, 48, 98, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]
+
+pub stray_byte : admits rules stray_byte-head ≡ false
+stray_byte = refl
+
+-- A `%` with one hex digit.
+-- `POST /api/v2/agent/a%4 HTTP/1.1\r\n\r\n`
+abbrev half_code-head : List ℕ
+half_code-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 97, 37,
+    52, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]
+
+pub half_code : admits rules half_code-head ≡ false
+half_code = refl
+
+-- A `%` with something else after it.
+-- `POST /api/v2/agent/100%zz HTTP/1.1\r\n\r\n`
+abbrev no_code-head : List ℕ
+no_code-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 49, 48,
+    48, 37, 122, 122, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]
+
+pub no_code : admits rules no_code-head ≡ false
+no_code = refl
+
+-- A `%` that ends the path.
+-- `POST /api/v2/agent/100% HTTP/1.1\r\n\r\n`
+abbrev bare_percent-head : List ℕ
+bare_percent-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 49, 48,
+    48, 37, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]
+
+pub bare_percent : admits rules bare_percent-head ≡ false
+bare_percent = refl
+
+-- An empty part of a path.
+-- `POST /api/v2/agent//x HTTP/1.1\r\n\r\n`
+abbrev two_slashes-head : List ℕ
+two_slashes-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 47, 120,
+    32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]
+
+pub two_slashes : admits rules two_slashes-head ≡ false
+two_slashes = refl
+
+-- A backslash, which some servers read as a slash.
+-- `POST /api/v2/agent/..\\admin HTTP/1.1\r\n\r\n`
+abbrev backslash-head : List ℕ
+backslash-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 46, 46,
+    92, 97, 100, 109, 105, 110, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]
+
+pub backslash : admits rules backslash-head ≡ false
+backslash = refl
+
+-- A zero byte in the path.
+-- `POST /api/v2/agent/a\x00b HTTP/1.1\r\n\r\n`
+abbrev zero_byte-head : List ℕ
+zero_byte-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 97, 0,
+    98, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]
+
+pub zero_byte : admits rules zero_byte-head ≡ false
+zero_byte = refl
+
+-- A second space before the target.
+-- `GET  /health HTTP/1.1\r\n\r\n`
+abbrev two_spaces-head : List ℕ
+two_spaces-head = [ 71, 69, 84, 32, 32, 47, 104, 101, 97, 108, 116, 104, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13,
+    10, 13, 10 ]
+
+pub two_spaces : admits rules two_spaces-head ≡ false
+two_spaces = refl
+
+-- A fourth part of the line.
+-- `GET /health /admin HTTP/1.1\r\n\r\n`
+abbrev extra_part-head : List ℕ
+extra_part-head = [ 71, 69, 84, 32, 47, 104, 101, 97, 108, 116, 104, 32, 47, 97, 100, 109, 105, 110, 32, 72, 84,
+    84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]
+
+pub extra_part : admits rules extra_part-head ≡ false
+extra_part = refl
+
+-- A tab in place of a space.
+-- `GET\t/health HTTP/1.1\r\n\r\n`
+abbrev tab-head : List ℕ
+tab-head = [ 71, 69, 84, 9, 47, 104, 101, 97, 108, 116, 104, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10,
+    13, 10 ]
+
+pub tab : admits rules tab-head ≡ false
+tab = refl
+
+-- A method in small letters.
+-- `get /health HTTP/1.1\r\n\r\n`
+abbrev lower_case-head : List ℕ
+lower_case-head = [ 103, 101, 116, 32, 47, 104, 101, 97, 108, 116, 104, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13,
+    10, 13, 10 ]
+
+pub lower_case : admits rules lower_case-head ≡ false
+lower_case = refl
+
+-- A target that names a host.
+-- `GET http://inside/health HTTP/1.1\r\n\r\n`
+abbrev whole_address-head : List ℕ
+whole_address-head = [ 71, 69, 84, 32, 104, 116, 116, 112, 58, 47, 47, 105, 110, 115, 105, 100, 101, 47, 104, 101,
+    97, 108, 116, 104, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 13, 10 ]
+
+pub whole_address : admits rules whole_address-head ≡ false
+whole_address = refl
+
+-- A version that isn't 1.0 or 1.1.
+-- `GET /health HTTP/2.0\r\n\r\n`
+abbrev other_version-head : List ℕ
+other_version-head = [ 71, 69, 84, 32, 47, 104, 101, 97, 108, 116, 104, 32, 72, 84, 84, 80, 47, 50, 46, 48, 13, 10,
+    13, 10 ]
+
+pub other_version : admits rules other_version-head ≡ false
+other_version = refl
+
+-- A line that ends with no carriage return.
+-- `GET /health HTTP/1.1\n\n`
+abbrev bare_line_feed-head : List ℕ
+bare_line_feed-head = [ 71, 69, 84, 32, 47, 104, 101, 97, 108, 116, 104, 32, 72, 84, 84, 80, 47, 49, 46, 49, 10, 10 ]
+
+pub bare_line_feed : admits rules bare_line_feed-head ≡ false
+bare_line_feed = refl
+
+-- A line that hasn't ended.
+-- `GET /health HTTP/1.1`
+abbrev unfinished-head : List ℕ
+unfinished-head = [ 71, 69, 84, 32, 47, 104, 101, 97, 108, 116, 104, 32, 72, 84, 84, 80, 47, 49, 46, 49 ]
+
+pub unfinished : admits rules unfinished-head ≡ false
+unfinished = refl
+
+-- No bytes at all.
+-- ``
+abbrev nothing-head : List ℕ
+nothing-head = []
+
+pub nothing : admits rules nothing-head ≡ false
+nothing = refl

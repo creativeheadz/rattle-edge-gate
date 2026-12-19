@@ -1,0 +1,74 @@
+-- What the masker does to a text. This file is all of it, and it depends on nothing of Rattle's.
+--
+-- A byte is a number, and a text is a list of bytes. A word is a run of bytes with no gap in it. The
+-- masker writes each word that is longer than a limit as stars, and leaves every other byte as it is.
+-- It goes by a word's length alone, and never by what the word says or what stands near it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+-- ---- Bytes
+
+-- What parts words: a space, a tab, a line feed or a carriage return.
+abbrev pub is_gap : ℕ → Bool
+is_gap byte = eqb byte b' ' || eqb byte b'\t' || eqb byte b'\n' || eqb byte b'\r'
+
+-- What a hidden byte is written as.
+abbrev pub star : ℕ
+star = b'*'
+
+-- ---- Words
+
+-- How long the word at the start of the text is: the bytes before its first gap.
+abbrev pub word_length : List ℕ → ℕ
+word_length [] = 0
+word_length (byte ∷ rest) = cond (is_gap byte) 0 (suc (word_length rest))
+
+-- That many stars.
+abbrev pub stars : ℕ → List ℕ
+stars zero = []
+stars (suc count) = star ∷ stars count
+
+-- ---- The masked text
+
+-- Whether the word that the text starts in is one to hide. `inside` says that the text starts in
+-- the middle of a word, and `hiding` what was decided at that word's start. At a word's start, its
+-- whole length decides.
+abbrev pub hides : (most : ℕ) (inside hiding : Bool) → List ℕ → Bool
+hides most inside hiding text = cond inside hiding (ltb most (word_length text))
+
+-- The text with each word that is longer than `most` written as stars.
+abbrev pub masked_from : (most : ℕ) (inside hiding : Bool) → List ℕ → List ℕ
+masked_from _ _ _ [] = []
+masked_from most inside hiding (byte ∷ rest) =
+    cond (is_gap byte) (byte ∷ masked_from most false false rest)
+      (cond (hides most inside hiding (byte ∷ rest)) star byte
+        ∷ masked_from most true (hides most inside hiding (byte ∷ rest)) rest)
+
+abbrev pub masked : (most : ℕ) → List ℕ → List ℕ
+masked most text = masked_from most false false text
+
+-- ---- The limit
+
+-- No limit may be past this, which keeps the sums below from overflowing. A longer word than this
+-- is hidden under any limit.
+abbrev pub highest : ℕ
+highest = 99_999_999
+
+-- Decimal digits as a number, on top of the digits so far.
+abbrev pub number : (so_far : ℕ) → List ℕ → Option ℕ
+number so_far [] = some so_far
+number so_far (byte ∷ rest) =
+    cond (leb b'0' byte && leb byte b'9' && leb so_far highest)
+      (number (so_far * 10 + (byte - b'0')) rest)
+      none
+
+-- The limit that the arguments give: the one after the program's path, if it is a number. With no
+-- such argument the limit is 0, which hides every word.
+abbrev pub limit_of : (arguments : List (List ℕ)) → ℕ
+limit_of [] = 0
+limit_of (_ ∷ []) = 0
+limit_of (_ ∷ digits ∷ _) = elim (number 0 digits) [ none ↦ 0 | some limit ↦ limit ]

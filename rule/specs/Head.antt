@@ -1,0 +1,146 @@
+-- What a proxy needs to know of a whole head before it passes a request on: where the head ends, and
+-- how long the body is. Like `Request.antt`, this depends on nothing of Rattle's.
+--
+-- A proxy that passes on one request for each connection is only as sound as its count of that
+-- request's bytes. If it and the application disagree on where the request ends, what is left over
+-- reaches the application as a second request that nobody checked. So a head is refused unless its
+-- lines can be read in one way only.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌
+from Rattle.rule.specs.Request use
+    admits, after, before, every, index_of, is_digit, is_lower, is_prefix, is_upper, is_visible, same,
+    since
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from text.TextBytes use bytes
+
+-- ---- Bytes
+
+-- What a header's name may hold: letters, digits and - _
+abbrev pub is_name_byte : ℕ → Bool
+is_name_byte byte =
+    is_upper byte || is_lower byte || is_digit byte || eqb byte b'-' || eqb byte b'_'
+
+-- What a header's value may hold: bytes that print, spaces and tabs.
+abbrev pub is_value_byte : ℕ → Bool
+is_value_byte byte = is_visible byte || eqb byte b' ' || eqb byte b'\t'
+
+-- A capital letter as a small one, and any other byte as itself.
+abbrev pub lower : ℕ → ℕ
+lower byte = cond (is_upper byte) (byte + 32) byte
+
+-- ---- A header
+
+-- The name is these small letters, in capitals or not.
+abbrev pub starts_lower : (wanted name : List ℕ) → Bool
+starts_lower [] _ = true
+starts_lower (_ ∷ _) [] = false
+starts_lower (letter ∷ wanted) (byte ∷ name) = eqb (lower byte) letter && starts_lower wanted name
+
+abbrev pub named : (wanted name : List ℕ) → Bool
+named wanted name = eqb (length name) (length wanted) && starts_lower wanted name
+
+-- A header as it stands before its line feed: a name, a colon, a value and a carriage return. The
+-- carriage return is its last byte, and its only one.
+abbrev pub is_header : (line : List ℕ) → Bool
+is_header line =
+    let text = before b'\r' line in
+    same (since b'\r' line) (bytes "\r")
+    && ltb (index_of b':' text) (length text)
+    && ltb 0 (index_of b':' text)
+    && every is_name_byte (before b':' text)
+    && every is_value_byte (after b':' text)
+
+-- A header's name.
+abbrev pub name_of : (line : List ℕ) → List ℕ
+name_of line = before b':' (before b'\r' line)
+
+-- ---- A length
+
+-- No body may be longer than this. It also keeps the sums below from overflowing.
+abbrev pub most : ℕ
+most = 99_999_999_999
+
+-- Decimal digits as a number, on top of the digits so far.
+abbrev pub number : (so_far : ℕ) → List ℕ → Option ℕ
+number so_far [] = some so_far
+number so_far (byte ∷ rest) =
+    cond (is_digit byte && leb so_far most) (number (so_far * 10 + (byte - b'0')) rest) none
+
+-- The digits of a header's value, which one space may come before.
+abbrev pub digits_of : (line : List ℕ) → List ℕ
+digits_of line =
+    let value = after b':' (before b'\r' line) in
+    cond (is_prefix (bytes " ") value) (drop 1 value) value
+
+-- The length that a `Content-Length` header states: one digit or more, and nothing else.
+abbrev pub stated : (line : List ℕ) → Option ℕ
+stated line = cond (ltb 0 (length (digits_of line))) (number 0 (digits_of line)) none
+
+-- ---- The lines after the first
+--
+-- These read the text a line at a time. `at` counts the bytes before the text. `seen` says that a
+-- length was stated, and `so_far` is that length. `go_on` is how to read the lines after this one.
+
+-- After a `Content-Length`: go on with the length that it states, if it states one.
+abbrev pub counted :
+    (go_on : (seen : Bool) (so_far at : ℕ) (rest : List ℕ) → Option (ℕ × ℕ))
+    (next : ℕ) (rest : List ℕ) → Option ℕ → Option (ℕ × ℕ)
+counted _ _ _ none = none
+counted go_on next rest (some length) = go_on true length next rest
+
+-- A header: any `Transfer-Encoding` is refused, and so is a second `Content-Length`.
+abbrev pub header :
+    (go_on : (seen : Bool) (so_far at : ℕ) (rest : List ℕ) → Option (ℕ × ℕ))
+    (seen : Bool) (so_far next : ℕ) (rest line : List ℕ) → Option (ℕ × ℕ)
+header go_on seen so_far next rest line =
+    cond (named (bytes "transfer-encoding") (name_of line)) none
+      (cond (named (bytes "content-length") (name_of line))
+        (cond seen none (counted go_on next rest (stated line)))
+        (go_on seen so_far next rest))
+
+-- A text's first line. An empty line ends the head: it gives how many bytes the head has, and how
+-- long the body is. Any other line has to be a header.
+abbrev pub turn :
+    (go_on : (seen : Bool) (so_far at : ℕ) (rest : List ℕ) → Option (ℕ × ℕ))
+    (seen : Bool) (so_far at : ℕ) (text : List ℕ) → Option (ℕ × ℕ)
+turn go_on seen so_far at text =
+    let line = before b'\n' text in
+    let next = at + suc (index_of b'\n' text) in
+    let rest = after b'\n' text in
+    cond (ltb (index_of b'\n' text) (length text))
+      (cond (same line (bytes "\r")) (some (next, so_far))
+        (cond (is_header line) (header go_on seen so_far next rest line) none))
+      none
+
+-- The headers, one line at a time. Each turn takes a line off the text, so as many turns as the
+-- text has bytes are enough.
+abbrev pub frame : (turns : ℕ) (seen : Bool) (so_far at : ℕ) (text : List ℕ) → Option (ℕ × ℕ)
+frame zero _ _ _ _ = none
+frame (suc turns) seen so_far at text = turn (frame turns) seen so_far at text
+
+-- The headers from the start: no length stated yet, and as many turns as the text could need.
+abbrev pub framing : (at : ℕ) (text : List ℕ) → Option (ℕ × ℕ)
+framing at text = frame (length text) false 0 at text
+
+-- ---- The verdict
+
+-- A head that may be passed on: its first line is admitted, and its headers can be read in one way.
+-- It gives where the head ends and how long the body is.
+abbrev pub screen : (rules : List (List ℕ)) (text : List ℕ) → Option (ℕ × ℕ)
+screen rules text =
+    cond (admits rules text) (framing (suc (index_of b'\n' text)) (after b'\n' text)) none
+
+-- ---- What is passed on
+
+-- A header that is about this connection and not about the request. The proxy drops these, and
+-- says `Connection: close` in their place.
+abbrev pub is_hop : (line : List ℕ) → Bool
+is_hop line =
+    named (bytes "connection") (name_of line)
+    || named (bytes "keep-alive") (name_of line)
+    || named (bytes "proxy-connection") (name_of line)
+    || named (bytes "upgrade") (name_of line)

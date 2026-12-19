@@ -1,0 +1,83 @@
+-- The proofs that the code is the rule.
+--
+-- The theorems about the rule itself are in `specs/Lemmas/`, where other crates can cite them.
+-- `Examples` and `HeadExamples` are requests whose verdicts the checker computes.
+--
+-- A tactic answers every goal but one, with the lemmas below. The one is the loop that reads the
+-- headers, which goes round again on two ways.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+mod Examples
+mod HeadExamples
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.rule.crate.needs use frame-lines-preserved-goal
+from Rattle.rule.specs.Head use frame, is_header, name_of, named, stated
+from Rattle.rule.specs.Lemmas.Heads use
+    again_same, frame_length, frame_plain, frame_turn, starts_lower-at, starts_lower-past
+from Rattle.rule.specs.Lemmas.Texts use
+    after_if_none, after_if_some, index_of-le, is_prefix-at, is_prefix-past, prefix_is_shorter
+from Rattle.rule.specs.Request use after, before, index_of, same
+from native.List use drop, drop_of_length-le, length, length-drop, length-take_of_le, take, take-append-drop
+from std.Bool use false, true
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+pub ruleset default_tactic =
+    (auto, index_of-le, after_if_none, after_if_some, is_prefix-at, is_prefix-past, prefix_is_shorter,
+      starts_lower-at, starts_lower-past, frame_turn, drop_next, drop_of_length-le, length-take_of_le,
+      take-append-drop)
+
+-- The loop goes round again after a header that isn't an empty line: with the length that it
+-- states, if it is a first `Content-Length`, and else as before.
+pub frame-lines-preserved {𝓁} : frame-lines-preserved-goal {𝓁}
+frame-lines-preserved known =
+    let text = known.lines.rest.now in
+    let end = known.index_of-end.result in
+    let is_end : end ≡ index_of b'\n' text = known.index_of-end.ensures.value in
+    let line_is : known.split_at-line.result.0.now ≡ before b'\n' text =
+      known.split_at-line.ensures.front ∙ ap (λ count. take count text) is_end in
+    let rest_is : known.split_at-rest-2.result.1.now ≡ after b'\n' text =
+      known.split_at-rest-2.ensures.rest
+      ∙ ap (λ count. drop (count + 1) text) is_end
+      ∙ after_if_some b'\n' text in
+    let at_is : known.at.result ≡ known.lines.at + suc (index_of b'\n' text) =
+      omega only (known.at.is, is_end) in
+    let ends : index_of b'\n' text < length text =
+      omega only (is_end, known.len.ensures.value, known.if-end-len.is, index_of-le b'\n' text) in
+    let full : same (before b'\n' text) (bytes "\r") ≡ false =
+      cc only (known.same.ensures.value, known.if-same.is, line_is) in
+    let good : is_header (before b'\n' text) ≡ true =
+      cc only (known.is_header.ensures.value, known.if-not-is_header.is, line_is) in
+    let unchunked : named (bytes "transfer-encoding") (name_of (before b'\n' text)) ≡ false =
+      cc only (known.named.ensures.value, known.name_of.ensures.value, known.if-named.is, line_is) in
+    (omega only (known.at.is, ends, is_end, ap length known.split_at-rest-2.ensures.rest,
+        length-drop (end + 1) text, known.lines.invariant.0),
+      elim known.if-named-2.branch [
+        | inl way ↦
+            let lengthy : named (bytes "content-length") (name_of (before b'\n' text)) ≡ true =
+              cc only (known.named-2.ensures.value, known.name_of-2.ensures.value, way.if-named-2.is,
+                line_is) in
+            let is_stated : stated (before b'\n' text) ≡ some way.in-Some.field-0 =
+              cc only (way.stated.ensures.value, way.in-Some.is, line_is) in
+            again_same _ _ _ _ _ _ _ _ way.seen-is way.length-is at_is rest_is
+            ∙ sym
+                (frame_length known.lines.seen known.lines.length known.lines.at text ends full good
+                  unchunked lengthy way.if-seen.is way.in-Some.field-0 is_stated)
+            ∙ known.lines.invariant.1
+        | inr way ↦
+            let other : named (bytes "content-length") (name_of (before b'\n' text)) ≡ false =
+              cc only (known.named-2.ensures.value, known.name_of-2.ensures.value, way.if-named-2.is,
+                line_is) in
+            again_same _ _ _ _ _ _ _ _ way.seen-is way.length-is at_is rest_is
+            ∙ sym
+                (frame_plain known.lines.seen known.lines.length known.lines.at text ends full good
+                  unchunked other)
+            ∙ known.lines.invariant.1
+      ])

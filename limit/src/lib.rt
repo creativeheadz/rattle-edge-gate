@@ -1,0 +1,75 @@
+//! How fast a client may send requests: the pace, as code that runs.
+//!
+//! Each function here is total: for any numbers at all it ends, and it never panics. Each returns
+//! what its namesake in `specs/Pace.antt` does, and `specs/Bound.antt` proves what that comes to:
+//! in any stretch of `span` milliseconds, a client is admitted at most `(span + ahead) / interval`
+//! times. No sum here is checked as the program runs, since each is proved to be in range.
+//!
+//! The crate does no IO and keeps nothing. The proxy has the clock and the table.
+
+#![targets("x86_64-linux")]
+#![total]
+
+/// No time, interval or allowance may be more than this, which is 2 to the power 61. It keeps the
+/// sums below from overflowing.
+const MOST: u64 = 2_305_843_009_213_693_952;
+
+/// How many slots a table has.
+pub const SLOTS: usize = 65_521;
+
+/// When the next request is due after one at `now`, if that one is admitted. Times are in
+/// milliseconds, and `due` is when this request was due.
+///
+/// It is admitted if the next would be due no more than `ahead` from now.
+pub fn arrive(interval: u64, ahead: u64, due: u64, now: u64) -> Option<u64>
+    ensures { result ≡ specs.arrive interval ahead due now }
+{
+    if now > MOST {
+        return None;
+    }
+    if interval > MOST {
+        return None;
+    }
+    if ahead > MOST {
+        return None;
+    }
+    // A request this early is refused whatever the interval is. Past this line the sums are small.
+    if due > now + ahead {
+        return None;
+    }
+    let later = if due <= now { now } else { due };
+    if later + interval > now + ahead {
+        return None;
+    }
+    Some(later + interval)
+}
+
+/// A client's slot in a table, from the bytes of its address.
+pub fn slot_of(key: &[u8]) -> usize
+    ensures { (result ≡ specs.slot_of key.now) × (result < specs.slots) }
+{
+    let mut slot: usize = 0;
+    for &byte in key {
+        slot = (slot * 257 + byte as usize) % SLOTS;
+    }
+    slot
+}
+
+/// One request at `now` from the client with this key: whether it is admitted. `table` has the
+/// time that is due for each slot. An admitted request moves its own slot's time on, and nothing
+/// else in the table changes.
+pub fn admit(table: &mut [u64; SLOTS], interval: u64, ahead: u64, key: &[u8], now: u64) -> bool
+    ensures {
+        (result ≡ specs.lets_in interval ahead key.now now table.old)
+        × (table.new ≡ specs.after interval ahead key.now now table.old)
+    }
+{
+    let slot = slot_of(key);
+    match arrive(interval, ahead, table[slot], now) {
+        Some(next) => {
+            table[slot] = next;
+            true
+        }
+        None => false,
+    }
+}

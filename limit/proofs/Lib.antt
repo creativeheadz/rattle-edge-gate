@@ -1,0 +1,14 @@
+-- The proofs that the code is the pace. A tactic answers every goal.
+--
+-- The theorem about the pace itself is in `specs/Bound.antt`, where other crates can cite it.
+-- `Examples` has series of requests whose counts the checker computes.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+mod Examples
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.limit.specs.Bound use due_is
+
+pub ruleset default_tactic = (auto, due_is)

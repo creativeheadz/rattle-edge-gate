@@ -1,0 +1,117 @@
+-- What the masked text is, a word or a gap at a time. The code goes through a text in these steps.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.mask.crate.proofs.Hidden use at_gap, at_hidden, at_shown, first_byte
+from Rattle.mask.specs.Mask use hides, is_gap, masked, masked_from, star, stars, word_length
+from native.Bool use ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use drop, length, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A byte that isn't a gap starts a word of one byte or more.
+more : (byte : ℕ) (rest : List ℕ) → is_gap byte ≡ false
+    → word_length (byte ∷ rest) ≡ suc (word_length rest)
+more byte rest word = ap (λ (gap : Bool). cond gap 0 (suc (word_length rest))) word
+
+-- At a gap or at the end, the word before doesn't matter.
+afresh : (most : ℕ) (inside hiding : Bool) (text : List ℕ)
+    → word_length text ≡ 0
+    → masked_from most inside hiding text ≡ masked most text
+afresh _ _ _ [] _ = refl
+afresh most inside hiding (byte ∷ rest) none = elim (first_byte most inside hiding byte rest) [
+  | inl gap ↦ at_gap most inside hiding byte rest gap ∙ sym (at_gap most false false byte rest gap)
+  | inr (inl (word, _)) ↦ absurd (omega only (none, more byte rest word))
+  | inr (inr (word, _)) ↦ absurd (omega only (none, more byte rest word))
+]
+
+-- The rest of a word that is being hidden is stars, up to the word's end.
+rest_hidden : (most : ℕ) (text : List ℕ)
+    → masked_from most true true text
+      ≡ stars (word_length text) ++ masked most (drop (word_length text) text)
+rest_hidden _ [] = refl
+rest_hidden most (byte ∷ rest) = elim (first_byte most true true byte rest) [
+  | inl gap ↦
+      afresh most true true (byte ∷ rest) (ap (λ (is : Bool). cond is 0 (suc (word_length rest))) gap)
+      ∙ sym
+          (ap (λ count. stars count ++ masked most (drop count (byte ∷ rest)))
+            (ap (λ (is : Bool). cond is 0 (suc (word_length rest))) gap))
+  | inr (inl (word, hid)) ↦
+      at_hidden most true true byte rest word hid
+      ∙ ap (star ∷◌) (rest_hidden most rest)
+      ∙ sym (ap (λ count. stars count ++ masked most (drop count (byte ∷ rest))) (more byte rest word))
+  | inr (inr (_, shown)) ↦ absurd (cc only shown)
+]
+
+-- The rest of a word that is being shown is itself.
+rest_shown : (most : ℕ) (text : List ℕ)
+    → masked_from most true false text
+      ≡ take (word_length text) text ++ masked most (drop (word_length text) text)
+rest_shown _ [] = refl
+rest_shown most (byte ∷ rest) = elim (first_byte most true false byte rest) [
+  | inl gap ↦
+      afresh most true false (byte ∷ rest) (ap (λ (is : Bool). cond is 0 (suc (word_length rest))) gap)
+      ∙ sym
+          (ap (λ count. take count (byte ∷ rest) ++ masked most (drop count (byte ∷ rest)))
+            (ap (λ (is : Bool). cond is 0 (suc (word_length rest))) gap))
+  | inr (inl (_, hid)) ↦ absurd (cc only hid)
+  | inr (inr (word, shown)) ↦
+      at_shown most true false byte rest word shown
+      ∙ ap (byte ∷◌) (rest_shown most rest)
+      ∙ sym
+          (ap (λ count. take count (byte ∷ rest) ++ masked most (drop count (byte ∷ rest)))
+            (more byte rest word))
+]
+
+-- ---- The three steps
+
+-- A gap: it stays, and what follows is masked afresh.
+pub a_gap : (most : ℕ) (text : List ℕ)
+    → word_length text ≡ 0
+    → 0 < length text
+    → masked most text ≡ take 1 text ++ masked most (drop 1 text)
+a_gap _ [] _ some = absurd (omega only some)
+a_gap most (byte ∷ rest) none _ = elim (first_byte most false false byte rest) [
+  | inl gap ↦ at_gap most false false byte rest gap
+  | inr (inl (word, _)) ↦ absurd (omega only (none, more byte rest word))
+  | inr (inr (word, _)) ↦ absurd (omega only (none, more byte rest word))
+]
+
+-- A word that is longer than the limit: as many stars.
+pub a_long_word : (most : ℕ) (text : List ℕ)
+    → most < word_length text
+    → masked most text ≡ stars (word_length text) ++ masked most (drop (word_length text) text)
+a_long_word _ [] long = absurd (omega only long)
+a_long_word most (byte ∷ rest) long = elim (first_byte most false false byte rest) [
+  | inl gap ↦ absurd (omega only (long, ap (λ (is : Bool). cond is 0 (suc (word_length rest))) gap))
+  | inr (inl (word, hid)) ↦
+      at_hidden most false false byte rest word hid
+      ∙ ap (star ∷◌) (rest_hidden most rest)
+      ∙ sym (ap (λ count. stars count ++ masked most (drop count (byte ∷ rest))) (more byte rest word))
+  | inr (inr (_, shown)) ↦
+      absurd (omega only (long, (ltb-eq-false_iff most (word_length (byte ∷ rest))).0 shown))
+]
+
+-- A word that is within the limit: itself.
+pub a_short_word : (most : ℕ) (text : List ℕ)
+    → 0 < word_length text
+    → word_length text ≤ most
+    → masked most text ≡ take (word_length text) text ++ masked most (drop (word_length text) text)
+a_short_word _ [] some _ = absurd (omega only some)
+a_short_word most (byte ∷ rest) some short = elim (first_byte most false false byte rest) [
+  | inl gap ↦ absurd (omega only (some, ap (λ (is : Bool). cond is 0 (suc (word_length rest))) gap))
+  | inr (inl (_, hid)) ↦
+      absurd (omega only (short, (ltb-eq-true_iff most (word_length (byte ∷ rest))).0 hid))
+  | inr (inr (word, shown)) ↦
+      at_shown most false false byte rest word shown
+      ∙ ap (byte ∷◌) (rest_shown most rest)
+      ∙ sym
+          (ap (λ count. take count (byte ∷ rest) ++ masked most (drop count (byte ∷ rest)))
+            (more byte rest word))
+]
+
+-- A word is no longer than its text, so the code may cut the text there.
+pub word_fits : (text : List ℕ) → word_length text ≤ length text
+word_fits [] = omega
+word_fits (byte ∷ rest) = grind_qf (word_fits rest)

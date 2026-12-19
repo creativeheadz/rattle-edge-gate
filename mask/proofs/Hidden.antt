@@ -1,0 +1,263 @@
+-- What masking hides: no word that is longer than the limit can be read in the masked text.
+--
+-- `hidden` is the theorem. It speaks of any string with no gap in it, since that is what a key or a
+-- password is, and of any place in the masked text. It doesn't matter what the string says or what
+-- stands near it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.mask.specs.Mask use hides, is_gap, masked, masked_from, star, word_length
+from native.Bool use eqb, ltb, ltb-eq-false_iff
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The words of the theorem
+
+abbrev pub no_gap : ℕ → Bool
+no_gap byte = not (is_gap byte)
+
+abbrev pub is_star : ℕ → Bool
+is_star byte = eqb byte star
+
+abbrev pub every : (test : ℕ → Bool) → List ℕ → Bool
+every _ [] = true
+every test (byte ∷ rest) = test byte && every test rest
+
+-- The text has this part somewhere in it.
+abbrev pub Has : (part text : List ℕ) → Type 0
+Has part text = (left right : List ℕ) × (left ++ part ++ right ≡ text)
+
+-- ---- Tests
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true true _ = (refl, refl)
+both true false wrong = absurd (cc only wrong)
+both false _ wrong = absurd (cc only wrong)
+
+all_two : (a b : Bool) → a ≡ true → b ≡ true → a && b ≡ true
+all_two true true _ _ = refl
+all_two true false _ wrong = absurd (cc only wrong)
+all_two false _ wrong _ = absurd (cc only wrong)
+
+-- ---- The first byte of a text, each way that it can go
+
+mod _ (most : ℕ) (inside hiding : Bool) (byte : ℕ) (rest : List ℕ) where
+  pub at_gap : is_gap byte ≡ true
+      → masked_from most inside hiding (byte ∷ rest) ≡ byte ∷ masked_from most false false rest
+  at_gap gap =
+      ap
+        (λ (is : Bool).
+          cond is (byte ∷ masked_from most false false rest)
+            (cond (hides most inside hiding (byte ∷ rest)) star byte
+              ∷ masked_from most true (hides most inside hiding (byte ∷ rest)) rest))
+        gap
+
+  pub in_word : is_gap byte ≡ false
+      → masked_from most inside hiding (byte ∷ rest)
+        ≡ cond (hides most inside hiding (byte ∷ rest)) star byte
+          ∷ masked_from most true (hides most inside hiding (byte ∷ rest)) rest
+  in_word word =
+      ap
+        (λ (is : Bool).
+          cond is (byte ∷ masked_from most false false rest)
+            (cond (hides most inside hiding (byte ∷ rest)) star byte
+              ∷ masked_from most true (hides most inside hiding (byte ∷ rest)) rest))
+        word
+
+  pub at_hidden : is_gap byte ≡ false
+      → hides most inside hiding (byte ∷ rest) ≡ true
+      → masked_from most inside hiding (byte ∷ rest) ≡ star ∷ masked_from most true true rest
+  at_hidden word hid =
+      in_word word ∙ ap (λ (hide : Bool). cond hide star byte ∷ masked_from most true hide rest) hid
+
+  pub at_shown : is_gap byte ≡ false
+      → hides most inside hiding (byte ∷ rest) ≡ false
+      → masked_from most inside hiding (byte ∷ rest) ≡ byte ∷ masked_from most true false rest
+  at_shown word shown =
+      in_word word ∙ ap (λ (hide : Bool). cond hide star byte ∷ masked_from most true hide rest) shown
+
+  -- Which of the three it is.
+  pub first_byte :
+      (is_gap byte ≡ true)
+      ⊎ ((is_gap byte ≡ false) × (hides most inside hiding (byte ∷ rest) ≡ true))
+      ⊎ ((is_gap byte ≡ false) × (hides most inside hiding (byte ∷ rest) ≡ false))
+  first_byte = go (is_gap byte) refl (hides most inside hiding (byte ∷ rest)) refl
+    where
+      go : (gap : Bool) → is_gap byte ≡ gap
+          → (hide : Bool) → hides most inside hiding (byte ∷ rest) ≡ hide
+          → (is_gap byte ≡ true)
+            ⊎ ((is_gap byte ≡ false) × (hides most inside hiding (byte ∷ rest) ≡ true))
+            ⊎ ((is_gap byte ≡ false) × (hides most inside hiding (byte ∷ rest) ≡ false))
+      go true is _ _ = inl is
+      go false is true hid = inr (inl (is, hid))
+      go false is false shown = inr (inr (is, shown))
+
+-- A word that is shown is no longer than the limit.
+short_if_shown : (most : ℕ) (inside hiding : Bool) (text : List ℕ)
+    → (inside ≡ true → hiding ≡ false → word_length text ≤ most)
+    → hides most inside hiding text ≡ false
+    → word_length text ≤ most
+short_if_shown most true hiding text short shown = short refl shown
+short_if_shown most false _ text _ shown = (ltb-eq-false_iff most (word_length text)).0 shown
+
+-- ---- Masking keeps every gap where it is
+
+-- So the word at the start of the masked text is as long as the word at the start of the text.
+same_word : (most : ℕ) (inside hiding : Bool) (text : List ℕ)
+    → word_length (masked_from most inside hiding text) ≡ word_length text
+same_word _ _ _ [] = refl
+same_word most inside hiding (byte ∷ rest) = elim (first_byte most inside hiding byte rest) [
+  | inl gap ↦
+      ap word_length (at_gap most inside hiding byte rest gap)
+      ∙ ap (λ (is : Bool). cond is 0 (suc (word_length (masked_from most false false rest)))) gap
+      ∙ sym (ap (λ (is : Bool). cond is 0 (suc (word_length rest))) gap)
+  | inr (inl (word, hid)) ↦
+      ap word_length (at_hidden most inside hiding byte rest word hid)
+      ∙ ap suc (same_word most true true rest)
+      ∙ sym (ap (λ (is : Bool). cond is 0 (suc (word_length rest))) word)
+  | inr (inr (word, shown)) ↦
+      ap word_length (at_shown most inside hiding byte rest word shown)
+      ∙ ap (λ (is : Bool). cond is 0 (suc (word_length (masked_from most true false rest)))) word
+      ∙ ap suc (same_word most true false rest)
+      ∙ sym (ap (λ (is : Bool). cond is 0 (suc (word_length rest))) word)
+]
+
+-- ---- A string with no gap, at the very start of a text
+
+-- It is no longer than the text's first word.
+within_word : (text start right : List ℕ)
+    → start ++ right ≡ text
+    → every no_gap start ≡ true
+    → length start ≤ word_length text
+within_word _ [] _ _ _ = omega
+within_word [] (_ ∷ _) _ is _ = absurd (cc only is)
+within_word (byte ∷ rest) (first ∷ start) right is free =
+    let (plain, others) = both _ _ free in
+    let led : first ≡ byte = cc only is in
+    let tail : start ++ right ≡ rest = cc only is in
+    let no_stop : is_gap byte ≡ false = grind_qf only (plain, led) in
+    omega only (within_word rest start right tail others,
+      ap (λ (gap : Bool). cond gap 0 (suc (word_length rest))) no_stop)
+
+-- In a word that is being hidden, it is all stars.
+stars_in_hidden : (most : ℕ) (text start right : List ℕ)
+    → start ++ right ≡ masked_from most true true text
+    → every no_gap start ≡ true
+    → every is_star start ≡ true
+stars_in_hidden _ _ [] _ _ _ = refl
+stars_in_hidden _ [] (_ ∷ _) _ is _ = absurd (cc only is)
+stars_in_hidden most (byte ∷ rest) (first ∷ start) right is free =
+    let (plain, others) = both _ _ free in
+    elim (first_byte most true true byte rest) [
+      | inl gap ↦
+          let led : first ≡ byte = cc only (is ∙ at_gap most true true byte rest gap) in
+          absurd (grind_qf only (plain, led, gap))
+      | inr (inl (word, hid)) ↦
+          let now = is ∙ at_hidden most true true byte rest word hid in
+          let led : first ≡ star = cc only now in
+          let tail : start ++ right ≡ masked_from most true true rest = cc only now in
+          all_two _ _ (grind_qf only led) (stars_in_hidden most rest start right tail others)
+      | inr (inr (word, shown)) ↦ absurd (cc only shown)
+    ]
+
+-- ---- The theorem
+
+-- A string with no gap that stands at the very start of a masked text, and is longer than the
+-- limit, is all stars. `short` says that a word which is being shown is no longer than the limit.
+hidden_at_start : (most : ℕ) (inside hiding : Bool) (text secret right : List ℕ)
+    → (inside ≡ true → hiding ≡ false → word_length text ≤ most)
+    → secret ++ right ≡ masked_from most inside hiding text
+    → every no_gap secret ≡ true
+    → most < length secret
+    → every is_star secret ≡ true
+hidden_at_start _ _ _ _ [] _ _ _ _ long = absurd (omega only long)
+hidden_at_start _ _ _ [] (_ ∷ _) _ _ is _ _ = absurd (cc only is)
+hidden_at_start most inside hiding (byte ∷ rest) (first ∷ secret) right short is free long =
+    let (plain, others) = both _ _ free in
+    elim (first_byte most inside hiding byte rest) [
+      | inl gap ↦
+          let led : first ≡ byte = cc only (is ∙ at_gap most inside hiding byte rest gap) in
+          absurd (grind_qf only (plain, led, gap))
+      | inr (inl (word, hid)) ↦
+          let now = is ∙ at_hidden most inside hiding byte rest word hid in
+          let led : first ≡ star = cc only now in
+          let tail : secret ++ right ≡ masked_from most true true rest = cc only now in
+          all_two _ _ (grind_qf only led) (stars_in_hidden most rest secret right tail others)
+      | inr (inr (word, shown)) ↦
+          let fits = short_if_shown most inside hiding (byte ∷ rest) short shown in
+          let within =
+            within_word (masked_from most inside hiding (byte ∷ rest)) (first ∷ secret) right is free in
+          absurd (omega only (long, fits, within, same_word most inside hiding (byte ∷ rest)))
+    ]
+
+-- The same, anywhere in the masked text.
+hidden_from : (most : ℕ) (inside hiding : Bool) (text left secret right : List ℕ)
+    → (inside ≡ true → hiding ≡ false → word_length text ≤ most)
+    → left ++ secret ++ right ≡ masked_from most inside hiding text
+    → every no_gap secret ≡ true
+    → most < length secret
+    → every is_star secret ≡ true
+hidden_from most inside hiding text [] secret right short is free long =
+    hidden_at_start most inside hiding text secret right short is free long
+hidden_from _ _ _ [] (_ ∷ _) _ _ _ is _ _ = absurd (cc only is)
+hidden_from most inside hiding (byte ∷ rest) (_ ∷ left) secret right short is free long =
+    elim (first_byte most inside hiding byte rest) [
+      | inl gap ↦
+          let tail : left ++ secret ++ right ≡ masked_from most false false rest =
+            cc only (is ∙ at_gap most inside hiding byte rest gap) in
+          hidden_from most false false rest left secret right (λ never _. absurd (cc only never)) tail
+            free long
+      | inr (inl (word, hid)) ↦
+          let tail : left ++ secret ++ right ≡ masked_from most true true rest =
+            cc only (is ∙ at_hidden most inside hiding byte rest word hid) in
+          hidden_from most true true rest left secret right (λ _ never. absurd (cc only never)) tail
+            free long
+      | inr (inr (word, shown)) ↦
+          let tail : left ++ secret ++ right ≡ masked_from most true false rest =
+            cc only (is ∙ at_shown most inside hiding byte rest word shown) in
+          let fits = short_if_shown most inside hiding (byte ∷ rest) short shown in
+          hidden_from most true false rest left secret right
+            (λ _ _. omega only (fits, ap (λ (gap : Bool). cond gap 0 (suc (word_length rest))) word))
+            tail free long
+    ]
+
+-- The theorem. Take any string that has no gap in it and is longer than the limit. Wherever it
+-- can be read in the masked text, it is nothing but stars.
+pub hidden : (most : ℕ) (text secret : List ℕ)
+    → every no_gap secret ≡ true
+    → most < length secret
+    → Has secret (masked most text)
+    → every is_star secret ≡ true
+hidden most text secret free long (left, right, is) =
+    hidden_from most false false text left secret right (λ never _. absurd (cc only never)) is free long
+
+-- The same of any start of the masked text, which is what a program has written at any moment.
+pub hidden_so_far : (most : ℕ) (text written left secret : List ℕ)
+    → written ++ left ≡ masked most text
+    → every no_gap secret ≡ true
+    → most < length secret
+    → Has secret written
+    → every is_star secret ≡ true
+hidden_so_far most text written left secret is_start free long (before, after, is) =
+    hidden most text secret free long
+      (before, after ++ left,
+        sym (append_assoc (before ++ secret) after left) ∙ ap (◌++ left) is ∙ is_start)
+
+-- ---- What masking keeps
+
+-- The masked text is as long as the text, so every byte keeps its place.
+pub same_length : (most : ℕ) (inside hiding : Bool) (text : List ℕ)
+    → length (masked_from most inside hiding text) ≡ length text
+same_length _ _ _ [] = refl
+same_length most inside hiding (byte ∷ rest) = elim (first_byte most inside hiding byte rest) [
+  | inl gap ↦
+      ap length (at_gap most inside hiding byte rest gap) ∙ ap suc (same_length most false false rest)
+  | inr (inl (word, hid)) ↦
+      ap length (at_hidden most inside hiding byte rest word hid)
+      ∙ ap suc (same_length most true true rest)
+  | inr (inr (word, shown)) ↦
+      ap length (at_shown most inside hiding byte rest word shown)
+      ∙ ap suc (same_length most true false rest)
+]

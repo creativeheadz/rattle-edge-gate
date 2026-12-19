@@ -1,0 +1,15 @@
+-- What holds each time round the gate's one loop.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.gate.crate.given use read_head-given
+from Rattle.gate.specs.Claim use HasRead
+from native.List use length
+from std.Path use ◌≡◌
+
+-- The calls so far have read just the head, and the buffer is still its full size.
+abbrev pub read_head {𝓁} : read_head-given {𝓁, _}
+read_head = record {
+  reading = λ now. HasRead now.io.now now.head × (length now.buffer ≡ 1024);
+}

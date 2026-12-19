@@ -1,0 +1,307 @@
+-- Facts about the rule's functions on text, which the other proofs use.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.rule.specs.Request use
+    after, any_prefix, before, clean, decode, doubles, every, hex, http_1_0, http_1_1, index_of,
+    is_hex, is_method, is_path, is_path_byte, is_prefix, is_upper, is_version, may_be_coded, same,
+    since, utf8
+from Rattle.rule.specs.Shape use Each, Has, In, Piece, Right, code, plain, said, written
+from native.Bool use eqb, eqb-eq-true_iff, ltb-eq-true_iff
+from native.List use
+    drop, drop_of_length-le, get_elem?, length, length-append, length-drop, length-eq-zero_iff, take,
+    take-append-drop
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Tests
+
+pub both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true true _ = (refl, refl)
+both true false wrong = absurd (cc only wrong)
+both false _ wrong = absurd (cc only wrong)
+
+pub all_two : (a b : Bool) → a ≡ true → b ≡ true → a && b ≡ true
+all_two true true _ _ = refl
+all_two true false _ wrong = absurd (cc only wrong)
+all_two false _ wrong _ = absurd (cc only wrong)
+
+pub either : (a b : Bool) → a || b ≡ true → (a ≡ true) ⊎ (b ≡ true)
+either true _ _ = inl refl
+either false _ second = inr second
+
+pub is_same : (a b : ℕ) → eqb a b ≡ true → a ≡ b
+is_same a b = (eqb-eq-true_iff a b).0
+
+-- ---- Finding a byte
+
+pub index_of-le : (mark : ℕ) (text : List ℕ) → index_of mark text ≤ length text
+index_of-le _ [] = omega
+index_of-le mark (byte ∷ rest) = grind_qf (index_of-le mark rest)
+
+-- The text is what is before the first such byte, that byte, and what is after it.
+pub split_at_first : (mark : ℕ) (text : List ℕ)
+    → index_of mark text < length text
+    → text ≡ before mark text ++ mark ∷ after mark text
+split_at_first _ [] found = absurd omega
+split_at_first mark (byte ∷ rest) found = grind (split_at_first mark rest)
+
+pub split_at_mark : (mark : ℕ) (text : List ℕ) → text ≡ before mark text ++ since mark text
+split_at_mark mark text = sym (take-append-drop (index_of mark text) text)
+
+-- If something is after the first such byte, there is one.
+pub found_if_more : (mark : ℕ) (text : List ℕ) → 0 < length (after mark text) → index_of mark text < length text
+found_if_more mark text more = omega only (more, length-drop (suc (index_of mark text)) text)
+
+-- What starts with the first such byte is empty, or starts with it.
+pub since_starts : (mark : ℕ) (text : List ℕ)
+    → (since mark text ≡ []) ⊎ ((tail : List ℕ) × (since mark text ≡ mark ∷ tail))
+since_starts _ [] = inl refl
+since_starts mark (byte ∷ rest) = go (eqb byte mark) refl (since_starts mark rest)
+  where
+    go : (test : Bool)
+        → eqb byte mark ≡ test
+        → (since mark rest ≡ []) ⊎ ((tail : List ℕ) × (since mark rest ≡ mark ∷ tail))
+        → (since mark (byte ∷ rest) ≡ []) ⊎ ((tail : List ℕ) × (since mark (byte ∷ rest) ≡ mark ∷ tail))
+    go true is _ = inr (rest, grind)
+    go false is (inl empty) = inl grind
+    go false is (inr (tail, starts)) = inr (tail, grind)
+
+-- ---- Each byte
+
+pub each_of_every : (test : ℕ → Bool) (text : List ℕ) → every test text ≡ true → Each test text
+each_of_every _ [] _ = tt
+each_of_every test (byte ∷ rest) all =
+    let (first, others) = both _ _ all in
+    (first, each_of_every test rest others)
+
+-- ---- A clean path
+
+-- No byte doubles the one before it.
+abbrev pub tidy : (previous : ℕ) → List ℕ → Bool
+tidy _ [] = true
+tidy previous (byte ∷ rest) = not (doubles previous byte) && tidy byte rest
+
+-- A dot or a slash, which a path may not say twice in a row.
+abbrev pub is_mark : ℕ → Bool
+is_mark byte = eqb byte b'.' || eqb byte b'/'
+
+twice_is_refused : (mark previous : ℕ) (rest : List ℕ)
+    → is_mark mark ≡ true
+    → tidy previous (mark ∷ mark ∷ rest) ≡ true
+    → ⊥
+twice_is_refused mark previous rest marked ok = absurd grind_qf
+
+pub no_pair_if_tidy : (mark previous : ℕ) (text : List ℕ)
+    → is_mark mark ≡ true
+    → tidy previous text ≡ true
+    → Has [ mark, mark ] text
+    → ⊥
+no_pair_if_tidy mark previous [] _ _ ([], _, is) = absurd (cc only is)
+no_pair_if_tidy mark previous [] _ _ (_ ∷ _, _, is) = absurd (cc only is)
+no_pair_if_tidy mark previous (byte ∷ rest) marked ok ([], right, is) =
+    twice_is_refused mark previous right marked (subst (λ text. tidy previous text ≡ true) (sym is) ok)
+no_pair_if_tidy mark previous (byte ∷ rest) marked ok (_ ∷ left, right, is) =
+    let (_, others) = both _ _ ok in
+    no_pair_if_tidy mark byte rest marked others (left, right, cc only is)
+
+-- A byte that a path may write as it is isn't a `%`, and a code never says a dot or a slash.
+pub plain_is_no_percent : (byte : ℕ) → is_path_byte byte ≡ true → eqb byte b'%' ≡ false
+plain_is_no_percent byte ok = grind_qf
+
+pub coded_never_doubles : (previous byte : ℕ) → may_be_coded byte ≡ true → not (doubles previous byte) ≡ true
+coded_never_doubles previous byte coded = grind_qf
+
+-- What a `%` has after it in a clean path: two hex digits for a byte that a code may say, and a
+-- clean path after that byte.
+code_if_clean : (previous : ℕ) (rest : List ℕ)
+    → clean 2 0 previous rest ≡ true
+    → (high low : ℕ) × (more : List ℕ) × (rest ≡ high ∷ low ∷ more)
+      × (is_hex high ≡ true) × (is_hex low ≡ true)
+      × (may_be_coded (16 * hex high + hex low) ≡ true)
+      × (clean 0 0 (16 * hex high + hex low) more ≡ true)
+code_if_clean _ [] wrong = absurd (cc only wrong)
+code_if_clean _ (high ∷ []) wrong =
+    let (_, never) = both (is_hex high) false wrong in
+    absurd (cc only never)
+code_if_clean previous (high ∷ low ∷ more) ok =
+    let (hex_high, after) = both _ _ ok in
+    let (front, others) = both _ _ after in
+    let (hex_low, coded) = both _ _ front in
+    (high, low, more, refl, hex_high, hex_low, coded, others)
+
+-- A clean path is written in pieces that are each right, and what they say is tidy.
+abbrev pub Pieces : (previous : ℕ) (text : List ℕ) → Type 0
+Pieces previous text =
+    (pieces : List Piece) × (text ≡ written pieces) × Right pieces
+    × (tidy previous (said pieces) ≡ true)
+
+-- A code takes three bytes at once, so this goes by how long the text may be.
+pieces_within : (most previous : ℕ) (text : List ℕ)
+    → length text ≤ most
+    → clean 0 0 previous text ≡ true
+    → Pieces previous text
+pieces_within _ _ [] _ _ = ([], refl, tt, refl)
+pieces_within zero _ (_ ∷ _) short _ = absurd (omega only short)
+pieces_within (suc most) previous (byte ∷ rest) short ok =
+    go (eqb byte b'%') refl (λ last more fits passes. pieces_within most last more fits passes)
+  where
+    go : (test : Bool)
+        → eqb byte b'%' ≡ test
+        → ((last : ℕ) (more : List ℕ) → length more ≤ most → clean 0 0 last more ≡ true → Pieces last more)
+        → Pieces previous (byte ∷ rest)
+    go false differs again =
+        let passes : (is_path_byte byte && not (doubles previous byte) && clean 0 0 byte rest) ≡ true =
+          subst
+            (λ test.
+              cond test (clean 2 0 previous rest)
+                (is_path_byte byte && not (doubles previous byte) && clean 0 0 byte rest)
+              ≡ true)
+            differs ok in
+        let (front, others) = both _ _ passes in
+        let (as_it_is, single) = both _ _ front in
+        let (pieces, wrote, right, neat) = again byte rest (omega only short) others in
+        (plain byte ∷ pieces, ap (byte ∷◌) wrote, (as_it_is, right), all_two _ _ single neat)
+    go true is_percent again =
+        let coded_so : clean 2 0 previous rest ≡ true =
+          subst
+            (λ test.
+              cond test (clean 2 0 previous rest)
+                (is_path_byte byte && not (doubles previous byte) && clean 0 0 byte rest)
+              ≡ true)
+            is_percent ok in
+        let (high, low, more, shaped, hex_high, hex_low, coded, others) =
+          code_if_clean previous rest coded_so in
+        let (pieces, wrote, right, neat) =
+          again (16 * hex high + hex low) more (omega only (short, ap length shaped)) others in
+        (code high low ∷ pieces,
+          cc only (is_same byte b'%' is_percent, shaped, wrote),
+          (hex_high, hex_low, coded, right),
+          all_two _ _ (coded_never_doubles previous (16 * hex high + hex low) coded) neat)
+
+pub pieces_if_clean : (previous : ℕ) (text : List ℕ) → clean 0 0 previous text ≡ true → Pieces previous text
+pieces_if_clean previous text ok = pieces_within (length text) previous text omega ok
+
+-- ---- Prefixes
+
+pub prefix_parts : (prefix text : List ℕ)
+    → is_prefix prefix text ≡ true
+    → (more : List ℕ) × (prefix ++ more ≡ text)
+prefix_parts [] text _ = (text, refl)
+prefix_parts (_ ∷ _) [] wrong = absurd (cc only wrong)
+prefix_parts (wanted ∷ prefix) (byte ∷ text) ok =
+    let (first, others) = both _ _ ok in
+    let (more, is) = prefix_parts prefix text others in
+    (more, cc only (is_same byte wanted first, is))
+
+pub equal_if_same : (a b : List ℕ) → same a b ≡ true → a ≡ b
+equal_if_same a b ok =
+    let (lengths, starts) = both _ _ ok in
+    let (more, is) = prefix_parts a b starts in
+    let short : length more ≡ 0 =
+      omega only (is_same _ _ lengths, ap length is, length-append a more) in
+    let empty : more ≡ [] = (length-eq-zero_iff more).0 short in
+    sym (append-nil a) ∙ ap (a ++◌) (sym empty) ∙ is
+
+-- ---- A path
+
+pub path_is_rooted : (text : List ℕ) → is_path text ≡ true → (tail : List ℕ) × (text ≡ b'/' ∷ tail)
+path_is_rooted text ok =
+    let (front, _) = both _ _ ok in
+    let (slash, _) = both _ _ front in
+    let (tail, is) = prefix_parts (bytes "/") text slash in
+    (tail, sym is)
+
+pub path_pieces : (text : List ℕ) → is_path text ≡ true → Pieces 0 text
+path_pieces text ok =
+    let (front, _) = both _ _ ok in
+    pieces_if_clean 0 text (both _ _ front).1
+
+pub path_letters : (text : List ℕ) → is_path text ≡ true → utf8 0 0 (decode 0 0 text) ≡ true
+path_letters text ok = (both _ _ ok).1
+
+-- ---- A method
+
+pub method_has : (text : List ℕ) → is_method text ≡ true → (every is_upper text ≡ true) × (0 < length text)
+method_has text ok =
+    let (filled, capitals) = both _ _ ok in
+    (capitals, (ltb-eq-true_iff 0 (length text)).0 filled)
+
+-- ---- A version
+
+pub version_is : (text : List ℕ) → is_version text ≡ true → (text ≡ http_1_1) ⊎ (text ≡ http_1_0)
+version_is text ok = elim (either _ _ ok) [
+  | inl first ↦ inl (equal_if_same text http_1_1 first)
+  | inr second ↦ inr (equal_if_same text http_1_0 second)
+]
+
+pub version_has_bytes : (text : List ℕ) → is_version text ≡ true → 0 < length text
+version_has_bytes text ok = elim (version_is text ok) [
+  | inl is ↦ omega only (ap length is)
+  | inr is ↦ omega only (ap length is)
+]
+
+-- ---- Rules
+
+pub rule_of : (rules : List (List ℕ)) (line : List ℕ)
+    → any_prefix rules line ≡ true
+    → (rule more : List ℕ) × In rule rules × (rule ++ more ≡ line)
+rule_of [] _ wrong = absurd (cc only wrong)
+rule_of (first ∷ others) line ok = elim (either _ _ ok) [
+  | inl starts ↦ let (more, is) = prefix_parts first line starts in (first, more, inl refl, is)
+  | inr later ↦
+      let (rule, more, listed, is) = rule_of others line later in
+      (rule, more, inr listed, is)
+]
+
+-- ---- For the program's loops
+--
+-- The code walks a text by an index, where the rule takes a list apart. These say what one step of
+-- the code is to the rule, in the words of a goal: `get_elem?` for an index, and `index + 1`.
+
+pub drop_at : (text : List ℕ) (index byte : ℕ)
+    → get_elem? text index ≡ some byte
+    → drop index text ≡ byte ∷ drop (suc index) text
+drop_at [] _ _ never = absurd (cc only never)
+drop_at (first ∷ rest) zero byte is = let same : first ≡ byte = cc only is in ap (◌∷ rest) same
+drop_at (_ ∷ rest) (suc index) byte is = drop_at rest index byte is
+
+-- The byte at the index is the next one that the prefix has to match.
+pub is_prefix-at : (prefix : List ℕ) (wanted byte : ℕ) (text : List ℕ) (index : ℕ)
+    → get_elem? text index ≡ some byte
+    → is_prefix (wanted ∷ prefix) (drop index text)
+      ≡ (eqb byte wanted && is_prefix prefix (drop (index + 1) text))
+is_prefix-at prefix wanted byte text index is =
+    let next : suc index ≡ index + 1 = omega in
+    ap (is_prefix (wanted ∷ prefix)) (drop_at text index byte is)
+    ∙ ap (λ count. eqb byte wanted && is_prefix prefix (drop count text)) next
+
+-- Past the end of the text, no byte is left to match.
+pub is_prefix-past : (prefix : List ℕ) (wanted : ℕ) (text : List ℕ) (index : ℕ)
+    → length text ≤ index
+    → is_prefix (wanted ∷ prefix) (drop index text) ≡ false
+is_prefix-past prefix wanted text index past =
+    ap (is_prefix (wanted ∷ prefix)) (drop_of_length-le text past)
+
+-- What `after` is, each way that the code reaches it.
+pub after_if_none : (mark : ℕ) (text : List ℕ)
+    → index_of mark text ≡ length text
+    → drop (index_of mark text) text ≡ after mark text
+after_if_none mark text none =
+    let all : length text ≤ index_of mark text = omega only none in
+    let more : length text ≤ suc (index_of mark text) = omega only none in
+    drop_of_length-le text all ∙ sym (drop_of_length-le text more)
+
+pub after_if_some : (mark : ℕ) (text : List ℕ) → drop (index_of mark text + 1) text ≡ after mark text
+after_if_some mark text =
+    let next : index_of mark text + 1 ≡ suc (index_of mark text) = omega in
+    ap (λ count. drop count text) next
+
+-- A prefix is no longer than its text. So a text with a prefix of one byte has a byte to drop.
+pub prefix_is_shorter : (prefix text : List ℕ) → is_prefix prefix text ≡ true → length prefix ≤ length text
+prefix_is_shorter prefix text ok =
+    let (more, is) = prefix_parts prefix text ok in
+    omega only (ap length is, length-append prefix more)

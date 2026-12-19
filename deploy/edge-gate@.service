@@ -1,0 +1,34 @@
+# One run of the gate: it reads one request's head from the connection, answers, and ends.
+#
+# Install as /etc/systemd/system/edge-gate@.service. The rules are the arguments in ExecStart: each
+# is the start of a request line that is let through. A rule that ends in a space names a whole path.
+
+[Unit]
+Description=Edge gate, for one request
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/local/bin/edge-gate "GET /health " "POST /api/v2/agent/"
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+# A request that never finishes arriving is cut off.
+RuntimeMaxSec=10
+
+# The program is proved to open no file and reach no host. These are a second fence, in case what
+# the proof assumes doesn't hold. There is no SystemCallFilter, since the proof assumes that the
+# runtime's own calls, as for memory, aren't refused.
+DynamicUser=yes
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+MemoryMax=64M

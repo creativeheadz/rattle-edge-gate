@@ -1,0 +1,161 @@
+//! A masker: it copies its input to its output, with every long word written as stars.
+//!
+//!     some-command | mask 15
+//!
+//! A word is a run of bytes with no space, tab or line end in it. A word of more bytes than the
+//! limit comes out as that many stars, and every other byte comes out as it went in. The limit is
+//! the first argument. With no limit, or one that isn't a number, every word is hidden.
+//!
+//! It goes by length alone, and never by what a word says or what stands near it. So it can't miss
+//! a key because a log wrote `passwd:` where a pattern expected `password=`. What it can't hide is
+//! a secret that is no longer than the limit, or one with spaces in it.
+//!
+//! `main`'s contract is the claim. Whatever bytes arrive, the program only reads its input and
+//! writes its output, and what it has written is at every moment the start of the masked form of
+//! what it has read. `proofs/Verdict.antt` draws the conclusion: no string without a gap that is
+//! longer than the limit can be read in the output, unless it is all stars.
+//!
+//! It reads all of its input before it writes, so it is for a command's output and not for a stream
+//! that never ends.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use std::env::{self, Args};
+use std::io::{self, Errno};
+
+const INPUT: u32 = 0;
+const OUTPUT: u32 = 1;
+
+/// No limit may be past this, which keeps `number`'s sums from overflowing.
+const HIGHEST: usize = 99_999_999;
+
+// ---- Masking, which does no IO
+
+/// What parts words: a space, a tab, a line feed or a carriage return.
+#[total]
+fn is_gap(byte: u8) -> bool
+    ensures { result ≡ specs.is_gap byte }
+{
+    byte == b' ' || byte == b'\t' || byte == b'\n' || byte == b'\r'
+}
+
+/// How long the word at the start of the text is: the bytes before its first gap.
+#[total]
+fn word_length(text: &[u8]) -> usize
+    ensures { result ≡ specs.word_length text.now }
+{
+    let mut count: usize = 0;
+    for &byte in text {
+        if is_gap(byte) {
+            return count;
+        }
+        count += 1;
+    }
+    count
+}
+
+/// Adds a star for each byte of the word.
+#[total]
+fn hide(out: &mut Vec<u8>, word: &[u8])
+    ensures { out.new ≡ out.old ++ specs.stars (length word.now) }
+{
+    for &_byte in word {
+        out.push(b'*');
+    }
+}
+
+/// The text with each word that is longer than `most` written as stars.
+#[total]
+fn masked(most: usize, text: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.masked most text.now }
+{
+    let mut out = Vec::new();
+    let mut rest = text;
+    'words: loop {
+        if rest.len() == 0 {
+            return out;
+        }
+        let length = word_length(rest);
+        if length == 0 {
+            let (gap, after) = rest.split_at(1);
+            out.extend_from_slice(gap);
+            rest = after;
+        } else {
+            let (word, after) = rest.split_at(length);
+            if length > most {
+                hide(&mut out, word);
+            } else {
+                out.extend_from_slice(word);
+            }
+            rest = after;
+        }
+    }
+}
+
+/// Decimal digits as a number, on top of the digits so far.
+#[total]
+fn number(so_far: usize, digits: &[u8]) -> Option<usize>
+    ensures { result ≡ specs.number so_far digits.now }
+{
+    let mut value = so_far;
+    for &byte in digits {
+        if byte < b'0' || byte > b'9' || value > HIGHEST {
+            return None;
+        }
+        value = value * 10 + (byte - b'0') as usize;
+    }
+    Some(value)
+}
+
+/// The limit that the arguments give: the one after the program's path, if it is a number. With no
+/// such argument it is 0, which hides every word.
+#[total]
+fn limit(mut arguments: Args) -> usize
+    ensures { result ≡ specs.limit_of arguments }
+{
+    let _path = arguments.next_bytes();
+    match arguments.next_bytes() {
+        Some(digits) => match number(0, digits) {
+            Some(limit) => limit,
+            None => 0,
+        },
+        None => 0,
+    }
+}
+
+// ---- Reading and writing
+
+/// Reads until the input ends.
+fn read_all() -> Result<Vec<u8>, Errno>
+    requires io { [] ≡ io.old }
+    always io { specs.Own specs.Reading io.log }
+    ensures io { elim result [ Ok text ↦ specs.HasRead io.new text | Err _ ↦ ⊤ ] }
+{
+    let mut text = Vec::new();
+    let mut buffer = [0; 4096];
+    'reading: loop {
+        let count = io::read(INPUT, &mut buffer)?;
+        if count == 0 {
+            return Ok(text);
+        }
+        text.extend_from_slice(buffer.split_at(count).0);
+    }
+}
+
+#[never_panics]
+fn main() -> u8
+    always io { specs.Own (specs.Masking (specs.limit_of this-call.inputs.arguments)) io.log }
+    ensures io { specs.Exits (specs.limit_of this-call.inputs.arguments) result (specs.all_calls io.log) }
+{
+    let most = limit(env::args());
+    let text = match read_all() {
+        Ok(text) => text,
+        Err(_) => return 1,
+    };
+    let hidden = masked(most, text.as_slice());
+    match io::write_all(OUTPUT, hidden.as_slice()) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}

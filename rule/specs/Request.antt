@@ -1,0 +1,231 @@
+-- What the gate admits. This file is the whole rule, and it depends on nothing of Rattle's.
+--
+-- A byte is a number, and text is a list of bytes. A head is what was read of a request: its first
+-- line, and whatever came with it. A rule is the start of a request line, such as `GET /api/`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from text.TextBytes use bytes
+
+-- ---- Bytes
+
+-- A to Z
+abbrev pub is_upper : ℕ → Bool
+is_upper byte = leb b'A' byte && leb byte b'Z'
+
+-- a to z
+abbrev pub is_lower : ℕ → Bool
+is_lower byte = leb b'a' byte && leb byte b'z'
+
+-- 0 to 9
+abbrev pub is_digit : ℕ → Bool
+is_digit byte = leb b'0' byte && leb byte b'9'
+
+-- What a path may write as it is: letters, digits and - . / _ ~
+abbrev pub is_path_byte : ℕ → Bool
+is_path_byte byte =
+    is_upper byte || is_lower byte || is_digit byte
+    || eqb byte b'-' || eqb byte b'.' || eqb byte b'/' || eqb byte b'_' || eqb byte b'~'
+
+-- A path may write any other byte in code: a `%` and two hex digits, which are the byte's number.
+-- So `%20` is a space.
+
+-- 0 to 9, A to F and a to f.
+abbrev pub is_hex : ℕ → Bool
+is_hex byte =
+    is_digit byte || (leb b'A' byte && leb byte b'F') || (leb b'a' byte && leb byte b'f')
+
+-- What a hex digit is worth. Any other byte is worth nothing.
+abbrev pub hex : ℕ → ℕ
+hex byte =
+    cond (is_digit byte) (byte - b'0')
+      (cond (leb b'A' byte && leb byte b'F') (byte - 55)
+        (cond (leb b'a' byte && leb byte b'f') (byte - 87) 0))
+
+-- What a code may say: a space, or a byte that prints. It may not say a `%`, so nothing is in code
+-- twice. It may not say a `.`, a `/` or a `\` either, so a path's folders are the ones that it
+-- writes as they are, however an application reads its codes.
+--
+-- It may also say a byte past `~`, as part of a letter outside ASCII. `utf8` below says which of
+-- those make letters.
+abbrev pub may_be_coded : ℕ → Bool
+may_be_coded byte =
+    (leb b' ' byte && leb byte b'~'
+      && not (eqb byte b'%' || eqb byte b'.' || eqb byte b'/' || eqb byte b'\\'))
+    || leb 128 byte
+
+-- What a query may hold: any byte that prints, so no space and no control byte.
+abbrev pub is_visible : ℕ → Bool
+is_visible byte = leb b'!' byte && leb byte b'~'
+
+-- A second dot or a second slash in a row.
+abbrev pub doubles : (previous byte : ℕ) → Bool
+doubles previous byte = eqb byte previous && (eqb byte b'.' || eqb byte b'/')
+
+-- ---- Text
+
+-- Where the first such byte is. It is the length if there is none.
+abbrev pub index_of : (mark : ℕ) → List ℕ → ℕ
+index_of _ [] = 0
+index_of mark (byte ∷ rest) = cond (eqb byte mark) 0 (suc (index_of mark rest))
+
+-- What is before the first such byte, what is after it, and what starts with it.
+abbrev pub before : (mark : ℕ) → List ℕ → List ℕ
+before mark text = take (index_of mark text) text
+
+abbrev pub after : (mark : ℕ) → List ℕ → List ℕ
+after mark text = drop (suc (index_of mark text)) text
+
+abbrev pub since : (mark : ℕ) → List ℕ → List ℕ
+since mark text = drop (index_of mark text) text
+
+abbrev pub every : (test : ℕ → Bool) → List ℕ → Bool
+every _ [] = true
+every test (byte ∷ rest) = test byte && every test rest
+
+-- A path is read one byte at a time. `left` is how many hex digits the code that is being read
+-- still needs, and `high` is what the first of them is worth. `previous` is the byte that the path
+-- said last.
+--
+-- A byte that is written as it is may be in a path, and doesn't double the one before it. A `%` has
+-- two hex digits after it, for a byte that a code may say. No code is cut short by the path's end.
+abbrev pub clean : (left high previous : ℕ) → List ℕ → Bool
+clean left _ _ [] = eqb left 0
+clean zero _ previous (byte ∷ rest) =
+    cond (eqb byte b'%') (clean 2 0 previous rest)
+      (is_path_byte byte && not (doubles previous byte) && clean 0 0 byte rest)
+clean (suc zero) high _ (byte ∷ rest) =
+    is_hex byte && may_be_coded (16 * high + hex byte) && clean 0 0 (16 * high + hex byte) rest
+clean (suc (suc _)) _ previous (byte ∷ rest) = is_hex byte && clean 1 (hex byte) previous rest
+
+-- ---- What a path says
+--
+-- An application reads a path's codes: each `%` and the two bytes after it are one byte, and any
+-- other byte is itself. `left` is how many digits the code that is being read still needs, and
+-- `high` is what the first of them is worth.
+abbrev pub decode : (left high : ℕ) → List ℕ → List ℕ
+decode _ _ [] = []
+decode zero _ (byte ∷ rest) = cond (eqb byte b'%') (decode 2 0 rest) (byte ∷ decode 0 0 rest)
+decode (suc zero) high (byte ∷ rest) = (16 * high + hex byte) ∷ decode 0 0 rest
+decode (suc (suc _)) _ (byte ∷ rest) = decode 1 (hex byte) rest
+
+-- ---- Letters outside ASCII
+--
+-- UTF-8 writes such a letter as two, three or four bytes past `~`, and allows one way to write each.
+-- A letter that is written another way is refused, since an application that reads it loosely could
+-- find a `/` or a `.` in it.
+
+-- How many more bytes a letter needs after its first. It is nothing for a byte that starts no such
+-- letter: 192 and 193 would start a letter that fits in one byte, and none starts past 244.
+abbrev pub needs : (first : ℕ) → ℕ
+needs first =
+    cond (leb 194 first && leb first 223) 1
+      (cond (leb 224 first && leb first 239) 2 (cond (leb 240 first && leb first 244) 3 0))
+
+-- The least and the most that a letter's second byte may be. After 224 or 240, less would be a
+-- letter that fits in fewer bytes. After 237, more would be half of a pair that UTF-16 uses. After
+-- 244, more would be past the last letter that there is.
+abbrev pub least : (first : ℕ) → ℕ
+least first = cond (eqb first 224) 160 (cond (eqb first 240) 144 128)
+
+abbrev pub greatest : (first : ℕ) → ℕ
+greatest first = cond (eqb first 237) 159 (cond (eqb first 244) 143 191)
+
+-- Whether a byte may come next. `more` is how many bytes the letter that is being read still
+-- needs, and `first` is its first byte if its second is still to come, and else 0.
+abbrev pub fits : (more first byte : ℕ) → Bool
+fits more first byte =
+    cond (eqb more 0) (leb byte 127 || ltb 0 (needs byte))
+      (leb (least first) byte && leb byte (greatest first))
+
+abbrev pub more_after : (more byte : ℕ) → ℕ
+more_after more byte = cond (eqb more 0) (needs byte) (more - 1)
+
+abbrev pub first_after : (more byte : ℕ) → ℕ
+first_after more byte = cond (eqb more 0) byte 0
+
+-- Each byte may come where it does, and no letter is cut short.
+abbrev pub utf8 : (more first : ℕ) → List ℕ → Bool
+utf8 more _ [] = eqb more 0
+utf8 more first (byte ∷ rest) =
+    fits more first byte && utf8 (more_after more byte) (first_after more byte) rest
+
+abbrev pub is_prefix : (prefix text : List ℕ) → Bool
+is_prefix [] _ = true
+is_prefix (_ ∷ _) [] = false
+is_prefix (wanted ∷ prefix) (byte ∷ text) = eqb byte wanted && is_prefix prefix text
+
+abbrev pub same : (a b : List ℕ) → Bool
+same a b = eqb (length a) (length b) && is_prefix a b
+
+-- ---- A request line's three parts
+
+-- One capital letter or more.
+abbrev pub is_method : List ℕ → Bool
+is_method text = ltb 0 (length text) && every is_upper text
+
+-- It starts with a slash, and is clean after no byte at all. So what it says has no `..` and no
+-- `//`, whether an application reads its codes or not. What it says is also UTF-8.
+abbrev pub is_path : List ℕ → Bool
+is_path text = is_prefix (bytes "/") text && clean 0 0 0 text && utf8 0 0 (decode 0 0 text)
+
+-- A version ends the line, so it has the line's carriage return.
+abbrev pub http_1_1 : List ℕ
+http_1_1 = bytes "HTTP/1.1\r"
+
+abbrev pub http_1_0 : List ℕ
+http_1_0 = bytes "HTTP/1.0\r"
+
+abbrev pub is_version : List ℕ → Bool
+is_version text = same text http_1_1 || same text http_1_0
+
+-- ---- The line
+
+-- A line is a method, a space, a target, a space and a version. The target is a path, and may go on
+-- with a `?` and a query. The line has no line feed, and ends with the version's carriage return.
+abbrev pub method_of : (line : List ℕ) → List ℕ
+method_of line = before b' ' line
+
+abbrev pub target_of : (line : List ℕ) → List ℕ
+target_of line = before b' ' (after b' ' line)
+
+abbrev pub version_of : (line : List ℕ) → List ℕ
+version_of line = after b' ' (after b' ' line)
+
+abbrev pub path_of : (line : List ℕ) → List ℕ
+path_of line = before b'?' (target_of line)
+
+abbrev pub query_of : (line : List ℕ) → List ℕ
+query_of line = since b'?' (target_of line)
+
+abbrev pub well_formed : (line : List ℕ) → Bool
+well_formed line =
+    is_version (version_of line) && is_method (method_of line) && is_path (path_of line)
+    && every is_visible (query_of line)
+
+-- Some rule is the start of the line.
+abbrev pub any_prefix : (rules : List (List ℕ)) (line : List ℕ) → Bool
+any_prefix [] _ = false
+any_prefix (rule ∷ rest) line = is_prefix rule line || any_prefix rest line
+
+-- ---- The verdict
+
+-- The head has a whole first line, which is well formed and starts with a rule.
+abbrev pub admits : (rules : List (List ℕ)) (head : List ℕ) → Bool
+admits rules head =
+    let line = before b'\n' head in
+    ltb (index_of b'\n' head) (length head) && well_formed line && any_prefix rules line
+
+-- ---- The answers
+
+abbrev pub allowed : List ℕ
+allowed = bytes "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+
+abbrev pub refused : List ℕ
+refused = bytes "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+
+abbrev pub reply : (rules : List (List ℕ)) (head : List ℕ) → List ℕ
+reply rules head = cond (admits rules head) allowed refused

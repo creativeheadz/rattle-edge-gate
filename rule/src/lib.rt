@@ -1,0 +1,737 @@
+//! What the gate admits: the rule, as code that runs.
+//!
+//! Each function here is total: for any bytes at all it ends, and it never panics. Each returns
+//! what its namesake in `specs/Request.antt` does, so the rule that runs is the rule that was read.
+//! No index or sum here is checked as the program runs, since each is proved to be in range.
+//!
+//! The crate does no IO. `gate` and `proxy` are the two programs around it.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use std::env::Args;
+
+// ---- Bytes
+
+fn is_upper(byte: u8) -> bool
+    ensures { result ≡ specs.is_upper byte }
+{
+    b'A' <= byte && byte <= b'Z'
+}
+
+fn is_lower(byte: u8) -> bool
+    ensures { result ≡ specs.is_lower byte }
+{
+    b'a' <= byte && byte <= b'z'
+}
+
+fn is_digit(byte: u8) -> bool
+    ensures { result ≡ specs.is_digit byte }
+{
+    b'0' <= byte && byte <= b'9'
+}
+
+/// What a path may write as it is: letters, digits and `- . / _ ~`.
+fn is_path_byte(byte: u8) -> bool
+    ensures { result ≡ specs.is_path_byte byte }
+{
+    is_upper(byte)
+        || is_lower(byte)
+        || is_digit(byte)
+        || byte == b'-'
+        || byte == b'.'
+        || byte == b'/'
+        || byte == b'_'
+        || byte == b'~'
+}
+
+/// 0 to 9, A to F and a to f.
+fn is_hex(byte: u8) -> bool
+    ensures { result ≡ specs.is_hex byte }
+{
+    is_digit(byte) || (b'A' <= byte && byte <= b'F') || (b'a' <= byte && byte <= b'f')
+}
+
+/// What a hex digit is worth. Any other byte is worth nothing.
+fn hex(byte: u8) -> u8
+    ensures { result ≡ specs.hex byte }
+{
+    if is_digit(byte) {
+        byte - b'0'
+    } else if b'A' <= byte && byte <= b'F' {
+        byte - 55
+    } else if b'a' <= byte && byte <= b'f' {
+        byte - 87
+    } else {
+        0
+    }
+}
+
+/// What a code may say: a space, or a byte that prints, but no `%`, `.`, `/` or `\\`. It may also
+/// say a byte past `~`, as part of a letter outside ASCII.
+fn may_be_coded(byte: u8) -> bool
+    ensures { result ≡ specs.may_be_coded byte }
+{
+    (b' ' <= byte
+        && byte <= b'~'
+        && !(byte == b'%' || byte == b'.' || byte == b'/' || byte == b'\\'))
+        || 128 <= byte
+}
+
+/// How many more bytes a letter needs after its first. It is nothing for a byte that starts no
+/// letter of more than one byte.
+fn needs(first: u8) -> u8
+    ensures { result ≡ specs.needs first }
+{
+    if 194 <= first && first <= 223 {
+        1
+    } else if 224 <= first && first <= 239 {
+        2
+    } else if 240 <= first && first <= 244 {
+        3
+    } else {
+        0
+    }
+}
+
+/// The least that a letter's second byte may be.
+fn least(first: u8) -> u8
+    ensures { result ≡ specs.least first }
+{
+    if first == 224 {
+        160
+    } else if first == 240 {
+        144
+    } else {
+        128
+    }
+}
+
+/// The most that a letter's second byte may be.
+fn greatest(first: u8) -> u8
+    ensures { result ≡ specs.greatest first }
+{
+    if first == 237 {
+        159
+    } else if first == 244 {
+        143
+    } else {
+        191
+    }
+}
+
+/// Whether a byte may come next. `more` is how many bytes the letter that is being read still
+/// needs, and `first` is its first byte if its second is still to come.
+fn fits(more: u8, first: u8, byte: u8) -> bool
+    ensures { result ≡ specs.fits more first byte }
+{
+    if more == 0 {
+        byte <= 127 || 0 < needs(byte)
+    } else {
+        least(first) <= byte && byte <= greatest(first)
+    }
+}
+
+fn more_after(more: u8, byte: u8) -> u8
+    ensures { result ≡ specs.more_after more byte }
+{
+    if more == 0 { needs(byte) } else { more - 1 }
+}
+
+fn first_after(more: u8, byte: u8) -> u8
+    ensures { result ≡ specs.first_after more byte }
+{
+    if more == 0 { byte } else { 0 }
+}
+
+/// What a query may hold: any byte that prints.
+fn is_visible(byte: u8) -> bool
+    ensures { result ≡ specs.is_visible byte }
+{
+    b'!' <= byte && byte <= b'~'
+}
+
+/// A second dot or a second slash in a row.
+fn doubles(previous: u8, byte: u8) -> bool
+    ensures { result ≡ specs.doubles previous byte }
+{
+    byte == previous && (byte == b'.' || byte == b'/')
+}
+
+// ---- Text
+
+/// Where the first such byte is. It is the length if there is none.
+fn index_of(mark: u8, text: &[u8]) -> usize
+    ensures { result ≡ specs.index_of mark text.now }
+{
+    let mut index: usize = 0;
+    for &byte in text {
+        if byte == mark {
+            return index;
+        }
+        index += 1;
+    }
+    index
+}
+
+/// What is before the first such byte.
+fn before(mark: u8, text: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.before mark text.now }
+{
+    text.split_at(index_of(mark, text)).0
+}
+
+/// What is after the first such byte.
+fn after(mark: u8, text: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.after mark text.now }
+{
+    let index = index_of(mark, text);
+    if index == text.len() {
+        return text.split_at(index).1;
+    }
+    text.split_at(index + 1).1
+}
+
+/// What starts with the first such byte.
+fn since(mark: u8, text: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.since mark text.now }
+{
+    text.split_at(index_of(mark, text)).1
+}
+
+fn all_upper(text: &[u8]) -> bool
+    ensures { result ≡ specs.every specs.is_upper text.now }
+{
+    for &byte in text {
+        if !is_upper(byte) {
+            return false;
+        }
+    }
+    true
+}
+
+fn all_visible(text: &[u8]) -> bool
+    ensures { result ≡ specs.every specs.is_visible text.now }
+{
+    for &byte in text {
+        if !is_visible(byte) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Reads a path one byte at a time. `left` is how many hex digits the code that is being read still
+/// needs, and `high` is what the first of them is worth. `last` is the byte that the path said last.
+///
+/// A byte that is written as it is may be in a path, and doesn't double the one before it. A `%`
+/// has two hex digits after it, for a byte that a code may say.
+fn clean(previous: u8, text: &[u8]) -> bool
+    ensures { result ≡ specs.clean 0 0 previous text.now }
+{
+    let mut last = previous;
+    let mut left: u8 = 0;
+    let mut high: u8 = 0;
+    for &byte in text {
+        if left == 0 {
+            if byte == b'%' {
+                left = 2;
+            } else {
+                if !is_path_byte(byte) {
+                    return false;
+                }
+                if doubles(last, byte) {
+                    return false;
+                }
+                last = byte;
+            }
+        } else if left == 1 {
+            if !is_hex(byte) {
+                return false;
+            }
+            let said = 16 * high + hex(byte);
+            if !may_be_coded(said) {
+                return false;
+            }
+            last = said;
+            left = 0;
+            high = 0;
+        } else {
+            if !is_hex(byte) {
+                return false;
+            }
+            high = hex(byte);
+            left = 1;
+        }
+    }
+    left == 0
+}
+
+/// Whether what a path says is UTF-8: each letter outside ASCII is written in the one way that is
+/// allowed, and none is cut short. It reads the path's codes as `clean` does, and looks at each
+/// byte that the path says.
+fn lettered(text: &[u8]) -> bool
+    ensures { result ≡ specs.utf8 0 0 (specs.decode 0 0 text.now) }
+{
+    let mut left: u8 = 0;
+    let mut high: u8 = 0;
+    let mut more: u8 = 0;
+    let mut first: u8 = 0;
+    for &byte in text {
+        if left == 0 {
+            if byte == b'%' {
+                left = 2;
+            } else {
+                if !fits(more, first, byte) {
+                    return false;
+                }
+                first = first_after(more, byte);
+                more = more_after(more, byte);
+            }
+        } else if left == 1 {
+            let said = 16 * high + hex(byte);
+            if !fits(more, first, said) {
+                return false;
+            }
+            first = first_after(more, said);
+            more = more_after(more, said);
+            left = 0;
+            high = 0;
+        } else {
+            high = hex(byte);
+            left = 1;
+        }
+    }
+    more == 0
+}
+
+fn is_prefix(prefix: &[u8], text: &[u8]) -> bool
+    ensures { result ≡ specs.is_prefix prefix.now text.now }
+{
+    let mut index: usize = 0;
+    for &wanted in prefix {
+        if index == text.len() {
+            return false;
+        }
+        if text[index] != wanted {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+fn same(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ specs.same a.now b.now }
+{
+    a.len() == b.len() && is_prefix(a, b)
+}
+
+// ---- A request line's three parts
+
+/// One capital letter or more.
+fn is_method(text: &[u8]) -> bool
+    ensures { result ≡ specs.is_method text.now }
+{
+    0 < text.len() && all_upper(text)
+}
+
+/// It starts with a slash, and is clean after no byte at all. So what it says has no `..` and no
+/// `//`, whether an application reads its codes or not. What it says is also UTF-8.
+fn is_path(text: &[u8]) -> bool
+    ensures { result ≡ specs.is_path text.now }
+{
+    is_prefix(b"/", text) && clean(0, text) && lettered(text)
+}
+
+/// A version ends the line, so it has the line's carriage return.
+fn is_version(text: &[u8]) -> bool
+    ensures { result ≡ specs.is_version text.now }
+{
+    same(text, b"HTTP/1.1\r") || same(text, b"HTTP/1.0\r")
+}
+
+// ---- The line
+
+/// A line is a method, a space, a target, a space and a version. The target is a path, and may go
+/// on with a `?` and a query.
+fn well_formed(line: &[u8]) -> bool
+    ensures { result ≡ specs.well_formed line.now }
+{
+    let rest = after(b' ', line);
+    let target = before(b' ', rest);
+    if !is_version(after(b' ', rest)) {
+        return false;
+    }
+    if !is_method(before(b' ', line)) {
+        return false;
+    }
+    if !is_path(before(b'?', target)) {
+        return false;
+    }
+    all_visible(since(b'?', target))
+}
+
+/// Some rule is the start of the line. A rule is one of the program's arguments.
+fn any_prefix(mut rules: Args, line: &[u8]) -> bool
+    ensures { result ≡ specs.any_prefix rules line.now }
+{
+    while let Some(rule) = rules.next_bytes() {
+        if is_prefix(rule, line) {
+            return true;
+        }
+    }
+    false
+}
+
+// ---- The verdict
+
+/// The head has a whole first line, which is well formed and starts with a rule.
+pub fn admits(rules: Args, head: &[u8]) -> bool
+    ensures { result ≡ specs.admits rules head.now }
+{
+    if index_of(b'\n', head) == head.len() {
+        return false;
+    }
+    let line = before(b'\n', head);
+    if !well_formed(line) {
+        return false;
+    }
+    any_prefix(rules, line)
+}
+
+/// The answer to a head: what the proxy that asked will read.
+pub fn reply(rules: Args, head: &[u8]) -> &'static [u8]
+    ensures { result.now ≡ specs.reply rules head.now }
+{
+    let allowed: &'static [u8] = b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+    let refused: &'static [u8] =
+        b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+    if admits(rules, head) { allowed } else { refused }
+}
+
+// ---- A whole head, for a proxy that passes the request on
+
+/// No body may be longer than this. It also keeps `number`'s sums from overflowing.
+const MOST: usize = 99_999_999_999;
+
+/// What a header's name may hold: letters, digits and `- _`.
+fn is_name_byte(byte: u8) -> bool
+    ensures { result ≡ specs.is_name_byte byte }
+{
+    is_upper(byte) || is_lower(byte) || is_digit(byte) || byte == b'-' || byte == b'_'
+}
+
+/// What a header's value may hold: bytes that print, spaces and tabs.
+fn is_value_byte(byte: u8) -> bool
+    ensures { result ≡ specs.is_value_byte byte }
+{
+    is_visible(byte) || byte == b' ' || byte == b'\t'
+}
+
+/// A capital letter as a small one, and any other byte as itself.
+fn lower(byte: u8) -> u8
+    ensures { result ≡ specs.lower byte }
+{
+    if is_upper(byte) { byte + 32 } else { byte }
+}
+
+fn all_names(text: &[u8]) -> bool
+    ensures { result ≡ specs.every specs.is_name_byte text.now }
+{
+    for &byte in text {
+        if !is_name_byte(byte) {
+            return false;
+        }
+    }
+    true
+}
+
+fn all_values(text: &[u8]) -> bool
+    ensures { result ≡ specs.every specs.is_value_byte text.now }
+{
+    for &byte in text {
+        if !is_value_byte(byte) {
+            return false;
+        }
+    }
+    true
+}
+
+fn starts_lower(wanted: &[u8], name: &[u8]) -> bool
+    ensures { result ≡ specs.starts_lower wanted.now name.now }
+{
+    let mut index: usize = 0;
+    for &letter in wanted {
+        if index == name.len() {
+            return false;
+        }
+        if lower(name[index]) != letter {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+/// The name is these small letters, in capitals or not.
+fn named(wanted: &[u8], name: &[u8]) -> bool
+    ensures { result ≡ specs.named wanted.now name.now }
+{
+    name.len() == wanted.len() && starts_lower(wanted, name)
+}
+
+/// A header as it stands before its line feed: a name, a colon, a value and a carriage return,
+/// which is its last byte and its only one.
+fn is_header(line: &[u8]) -> bool
+    ensures { result ≡ specs.is_header line.now }
+{
+    let text = before(b'\r', line);
+    let colon = index_of(b':', text);
+    if !same(since(b'\r', line), b"\r") {
+        return false;
+    }
+    if colon == text.len() {
+        return false;
+    }
+    if colon == 0 {
+        return false;
+    }
+    if !all_names(before(b':', text)) {
+        return false;
+    }
+    all_values(after(b':', text))
+}
+
+fn name_of(line: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.name_of line.now }
+{
+    before(b':', before(b'\r', line))
+}
+
+/// Decimal digits as a number, on top of the digits so far.
+fn number(so_far: usize, digits: &[u8]) -> Option<usize>
+    ensures { result ≡ specs.number so_far digits.now }
+{
+    let mut value = so_far;
+    for &byte in digits {
+        if !is_digit(byte) {
+            return None;
+        }
+        if value > MOST {
+            return None;
+        }
+        value = value * 10 + (byte - b'0') as usize;
+    }
+    Some(value)
+}
+
+/// The digits of a header's value, which one space may come before.
+fn digits_of(line: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.digits_of line.now }
+{
+    let value = after(b':', before(b'\r', line));
+    if is_prefix(b" ", value) { value.split_at(1).1 } else { value }
+}
+
+/// The length that a `Content-Length` header states: one digit or more, and nothing else.
+fn stated(line: &[u8]) -> Option<usize>
+    ensures { result ≡ specs.stated line.now }
+{
+    let digits = digits_of(line);
+    if digits.len() == 0 {
+        return None;
+    }
+    number(0, digits)
+}
+
+/// Reads the headers one line at a time, from `start` up to the empty line that ends the head. It
+/// gives how many bytes the head has, and how long the body is.
+///
+/// It refuses a line that isn't a header, any `Transfer-Encoding`, and a second `Content-Length`.
+fn frame(text: &[u8], start: usize) -> Option<(usize, usize)>
+    requires { start ≤ length text.now }
+    ensures { result ≡ specs.framing start (drop start text.now) }
+{
+    let mut rest = text.split_at(start).1;
+    let mut at = start;
+    let mut seen = false;
+    let mut length: usize = 0;
+    'lines: loop {
+        let end = index_of(b'\n', rest);
+        if end == rest.len() {
+            return None;
+        }
+        let line = rest.split_at(end).0;
+        at = at + end + 1;
+        rest = rest.split_at(end + 1).1;
+        if same(line, b"\r") {
+            return Some((at, length));
+        }
+        if !is_header(line) {
+            return None;
+        }
+        if named(b"transfer-encoding", name_of(line)) {
+            return None;
+        }
+        if named(b"content-length", name_of(line)) {
+            if seen {
+                return None;
+            }
+            match stated(line) {
+                Some(value) => {
+                    length = value;
+                    seen = true;
+                }
+                None => return None,
+            }
+        }
+    }
+}
+
+/// Where the head ends and how long the body is, if the head may be passed on: its first line is
+/// admitted, and its headers can be read in one way only.
+pub fn screen(rules: Args, text: &[u8]) -> Option<(usize, usize)>
+    ensures { result ≡ specs.screen rules text.now }
+{
+    let end = index_of(b'\n', text);
+    if end == text.len() {
+        return None;
+    }
+    if !admits(rules, text) {
+        return None;
+    }
+    frame(text, end + 1)
+}
+
+/// A head that may be passed on, taken apart. Its fields are private, so only `pass` makes one, and
+/// `pass` makes one only as `screen` says.
+#[derive(Clone, Copy)]
+pub struct Pass<'a> {
+    head: &'a [u8],
+    rest: &'a [u8],
+    body_length: usize,
+}
+
+impl<'a> Pass<'a> {
+    /// The head, up to and with its empty line.
+    pub fn head(&self) -> &'a [u8] {
+        self.head
+    }
+
+    /// What was read after the head: the start of the body.
+    pub fn rest(&self) -> &'a [u8] {
+        self.rest
+    }
+
+    /// How long the whole body is.
+    pub fn body_length(&self) -> usize {
+        self.body_length
+    }
+
+    /// The value of the head's first header with this name, which is given in small letters. It is
+    /// empty if there is none.
+    pub fn header(&self, wanted: &[u8]) -> &'a [u8] {
+        value_of(self.head, wanted)
+    }
+}
+
+/// The value of the first header with this name, without the one space that may come before it.
+///
+/// Nothing is claimed of this but that it ends and never panics.
+fn value_of<'a>(head: &'a [u8], wanted: &[u8]) -> &'a [u8] {
+    let mut rest = after(b'\n', head);
+    'lines: loop {
+        let end = index_of(b'\n', rest);
+        if end == rest.len() {
+            return rest.split_at(end).1;
+        }
+        let line = rest.split_at(end).0;
+        rest = rest.split_at(end + 1).1;
+        if named(wanted, name_of(line)) {
+            return digits_of(line);
+        }
+    }
+}
+
+/// The pass for this text, if `screen` gives it one.
+pub fn pass(rules: Args, text: &[u8]) -> Option<Pass<'_>>
+    ensures {
+        elim result [
+          | Some it ↦
+              (specs.screen rules text.now ≡ Some (length it.head.now, it.body_length))
+              × (it.head.now ++ it.rest.now ≡ text.now)
+          | None ↦ ⊤
+        ]
+    }
+{
+    match screen(rules, text) {
+        Some((head_length, body_length)) => {
+            if head_length > text.len() {
+                return None;
+            }
+            let (head, rest) = text.split_at(head_length);
+            Some(Pass { head, rest, body_length })
+        }
+        None => None,
+    }
+}
+
+/// A header that is about this connection and not about the request.
+fn is_hop(line: &[u8]) -> bool
+    ensures { result ≡ specs.is_hop line.now }
+{
+    let name = name_of(line);
+    named(b"connection", name)
+        || named(b"keep-alive", name)
+        || named(b"proxy-connection", name)
+        || named(b"upgrade", name)
+}
+
+/// The head to pass on: the same lines, without the headers that are about this connection, and
+/// with one that asks the application to close once it has answered.
+///
+/// Nothing is claimed of this but that it ends and never panics.
+pub fn outgoing(head: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut rest = head;
+    let mut is_first = true;
+    'lines: loop {
+        let end = index_of(b'\n', rest);
+        if end == rest.len() {
+            return out;
+        }
+        let line = rest.split_at(end).0;
+        rest = rest.split_at(end + 1).1;
+        if same(line, b"\r") {
+            out.extend_from_slice(b"Connection: close\r\n\r\n");
+            return out;
+        }
+        if is_first || !is_hop(line) {
+            out.extend_from_slice(line);
+            out.push(b'\n');
+        }
+        is_first = false;
+    }
+}
+
+// ---- When to stop reading
+
+/// Whether the head has an empty line, which ends it.
+///
+/// Nothing is claimed of this but that it ends. The verdict is about all that was read, so reading
+/// more or less than a whole head changes how soon the gate answers, and never what it may answer.
+pub fn is_complete(head: &[u8]) -> bool {
+    let mut line_is_empty = false;
+    for &byte in head {
+        if byte == b'\n' {
+            if line_is_empty {
+                return true;
+            }
+            line_is_empty = true;
+        } else if byte != b'\r' {
+            line_is_empty = false;
+        }
+    }
+    false
+}

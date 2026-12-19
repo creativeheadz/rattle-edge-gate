@@ -1,0 +1,124 @@
+-- The proofs of the masker's goals.
+--
+-- `Hidden` proves what masking hides, and `Words` what the masked text is a word at a time. `Calls`
+-- says what one more system call does to the claim, and `Verdict` ties the claim to `Hidden`. None
+-- of those cites a goal, so `antt` can check them without Rattle, as `theory/` does.
+--
+-- A tactic answers every goal of the code that masks, with `Words`'s lemmas. The answers below are
+-- for the code that reads and writes.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+mod Hidden
+mod Words
+mod Calls
+mod Verdict
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
+from Rattle.mask.crate.needs use
+    main-read_all-always-goal, main-returns-goal, main-write_all-always-goal,
+    read_all-read-count-always-goal, read_all-reading-preserved-goal,
+    read_all-returns-then-count-eq0-goal
+from Rattle.mask.crate.proofs.Calls use
+    read_more, read_nothing, reading_masks, still_reading, was_count, writing_masks, wrote_all
+from Rattle.mask.crate.proofs.Words use a_gap, a_long_word, a_short_word, word_fits
+from Rattle.mask.specs.Claim use HasRead, Masking
+from Rattle.mask.specs.Mask use limit_of, masked
+use Rattle.std.contracts as std_contracts
+from Rattle.std.specs.Lemmas.Claims use only_own
+from Rattle.std.specs.System.Io use Transfers, WritesOn
+from RattleGenerated.Prelude use Ok
+from RattleIntegers.Integer use pos
+from RattleStatements.Proofs.OwnCalls use own_steps
+from std.List use List, [], append-nil, append_assoc, ◌++◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto, word_fits, a_gap, a_long_word, a_short_word, append_assoc, append-nil)
+
+-- An error's number, as `io::read` returns it.
+abbrev Errno : Type 0
+Errno = std_contracts.io-Errno-Value
+
+abbrev as_error : ℕ → Errno
+as_error code = record { field-0 = code }
+
+-- ---- Reading
+
+-- A read is one more call of a program that is only reading.
+pub read_all-read-count-always {𝓁} : read_all-read-count-always-goal {𝓁}
+read_all-read-count-always known = own_steps λ _ it. still_reading _ known.reading.invariant.0 it
+
+-- A read that gives nothing is the end of the input, and the text is all that was read.
+pub read_all-returns-then-count-eq0 {𝓁} : read_all-returns-then-count-eq0-goal {𝓁}
+read_all-returns-then-count-eq0 known =
+    let (it, starts, is_result) = known.read-count.ensures.io in
+    let answered =
+      was_count as_error it.call.result known.in_ok-count.field-0 (sym is_result ∙ known.in_ok-count.is) in
+    record {
+      plain = tt;
+      io =
+          read_nothing known.reading.text known.borrow-read.new known.reading.invariant.0 it starts
+            (answered ∙ ap pos known.if-count-eq0.is);
+    }
+
+-- A read that gives bytes adds them to the text.
+pub read_all-reading-preserved {𝓁} : read_all-reading-preserved-goal {𝓁}
+read_all-reading-preserved known =
+    let (it, starts, is_result) = known.read-count.ensures.io in
+    let count = known.in_ok-count.field-0 in
+    let answered = was_count as_error it.call.result count (sym is_result ∙ known.in_ok-count.is) in
+    let (clones, are_clones, grew) = known.extend_from_slice.ensures.value in
+    let copied : clones ≡ native.List.take count known.borrow-read.new =
+      equal_clones _ _ are_clones ∙ known.split_at.ensures.front in
+    (subst (HasRead known.read-count.io) (sym (grew ∙ ap (known.reading.text ++◌) copied))
+        (read_more known.reading.text known.borrow-read.new known.reading.invariant.0 it starts count
+          answered),
+      known.read-count.ensures.plain.same_length ∙ known.reading.invariant.1)
+
+-- ---- The whole program
+
+-- While it reads, it is masking, since it has written nothing yet.
+pub main-read_all-always {𝓁} : main-read_all-always-goal {𝓁}
+main-read_all-always known = own_steps λ now reading. reading_masks _ now reading
+
+-- Each write is of what is left of the masked text.
+pub main-write_all-always {𝓁} : main-write_all-always-goal {𝓁}
+main-write_all-always known = own_steps λ now it.
+    let text = known.in-Ok.field-0 in
+    let most = known.limit-most.result in
+    let has_read : HasRead known.read_all.io text = rw known.in-Ok.is at known.read_all.ensures.io in
+    let is_masked : known.as_slice-2.result.now ≡ masked most text =
+      cc only (known.as_slice-2.ensures.value, known.masked-hidden.ensures.value,
+        known.as_slice.ensures.value) in
+    let limit_is = known.limit-most.ensures.value ∙ ap limit_of known.args-1.ensures.value in
+    subst (λ limit. Masking limit now) limit_is
+      (writing_masks most text has_read
+        (subst (λ bytes. WritesOn 1 bytes known.read_all.io now it.0) is_masked it.1))
+
+-- It ends with 0 only once `write_all` has written all of the masked text.
+pub main-returns {𝓁} : main-returns-goal {𝓁}
+main-returns known _ ends = rw (only_own ends) (elim known.match-write_all.branch [
+  | inl way ↦
+      let text = known.in-Ok.field-0 in
+      let most = known.limit-most.result in
+      let has_read : HasRead known.read_all.io text = rw known.in-Ok.is at known.read_all.ensures.io in
+      let is_masked : known.as_slice-2.result.now ≡ masked most text =
+        cc only (known.as_slice-2.ensures.value, known.masked-hidden.ensures.value,
+          known.as_slice.ensures.value) in
+      let limit_is = known.limit-most.ensures.value ∙ ap limit_of known.args-1.ensures.value in
+      let wrote : WritesOn 1 (masked most text) known.read_all.io known.write_all.io [] =
+        subst (λ bytes. WritesOn 1 bytes known.read_all.io known.write_all.io []) is_masked
+          (rw way.in-Ok-write_all.is at known.write_all.ensures.io) in
+      record {
+        plain = tt;
+        io =
+            inl (way.value-is, text,
+              subst (λ limit. Transfers 0 1 known.write_all.io text (masked limit text)) limit_is
+                (wrote_all most text has_read wrote));
+      }
+  | inr way ↦ record { plain = tt; io = inr way.value-is }
+])

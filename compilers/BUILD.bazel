@@ -1,0 +1,22 @@
+# Compilers copied from a stage of Rattle's bootstrap, for working before build/rattle is there.
+#
+#     cp ../upstream/rattle/build/stage3/rattle compilers/stage3
+#     bazel run --@rattle//bazel:rattle=//compilers:stage3.rattle //gate:gate.dev
+#
+# Stages 4 and 5 are the same bytes as build/rattle. A verdict to rely on should still come from a
+# plain `bazel build //gate`, which takes build/rattle itself.
+
+[
+    genrule(
+        name = stage + ".rattle",
+        srcs = [stage],
+        outs = [stage + ".rattle.bin"],
+        cmd = "cp $< $@",
+        executable = True,
+        visibility = ["//visibility:public"],
+    )
+    for stage in glob(
+        ["stage*"],
+        allow_empty = True,
+    )
+]

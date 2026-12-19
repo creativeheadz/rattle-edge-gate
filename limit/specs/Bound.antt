@@ -1,0 +1,333 @@
+-- What the pace comes to: no client is admitted more often than it says.
+--
+-- Take any stretch of time, of `span` milliseconds. However many requests a client sends in it,
+-- whenever in it they come, and whatever the client did before, the admitted ones take up no more
+-- than `span + ahead` at one `interval` each. So they number at most `(span + ahead) / interval`.
+--
+-- With `ahead` as five intervals, that is five requests at once and then one for each interval.
+--
+-- `never_more` says this of one client. `never_more_at` says it of each slot of a table that many
+-- clients share, whatever the others send.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.limit.specs.Pace use
+    admits, admitted, after, due_at, later, lets_in, most, slot_from, slot_of, slots
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, leb-eq-true_iff
+from native.List use get_elem?, get_or-set-ne, get_or-set_same, length, length-set, set
+from native.Nat use mod-lt, suc-mul
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Tests
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true true _ = (refl, refl)
+both true false wrong = absurd (cc only wrong)
+both false _ wrong = absurd (cc only wrong)
+
+-- The later of two times is neither's earlier.
+later_is : (a b : ℕ) → (a ≤ later a b) × (b ≤ later a b)
+later_is a b = go (leb a b) refl
+  where
+    go : (test : Bool) → leb a b ≡ test → (a ≤ cond test b a) × (b ≤ cond test b a)
+    go true is = (omega only ((leb-eq-true_iff a b).0 is), omega)
+    go false is = (omega, grind_qf)
+
+-- An admitted request leaves the next one due no more than `ahead` from now.
+pub admitted_is_due : (interval ahead due now : ℕ)
+    → admits interval ahead due now ≡ true
+    → later due now + interval ≤ now + ahead
+admitted_is_due interval ahead due now ok =
+    (leb-eq-true_iff (later due now + interval) (now + ahead)).0 (both _ _ ok).1
+
+-- ---- The bound
+
+-- Each of the times is in a stretch that starts at `start` and lasts `span`.
+abbrev pub Within : (start span : ℕ) → List ℕ → Type 0
+Within _ _ [] = Unit {0}
+Within start span (now ∷ rest) = (start ≤ now) × (now ≤ start + span) × Within start span rest
+
+-- What the admitted requests take up: one interval each.
+abbrev charged : (interval ahead due : ℕ) → List ℕ → ℕ
+charged _ _ _ [] = 0
+charged interval ahead due (now ∷ rest) =
+    cond (admits interval ahead due now)
+      (interval + charged interval ahead (later due now + interval) rest)
+      (charged interval ahead due rest)
+
+charged_is : (interval ahead due : ℕ) (times : List ℕ)
+    → charged interval ahead due times ≡ admitted interval ahead due times * interval
+charged_is _ _ _ [] = grind
+charged_is interval ahead due (now ∷ rest) =
+    go (admits interval ahead due now) (charged_is interval ahead (later due now + interval) rest)
+      (charged_is interval ahead due rest)
+  where
+    go : (verdict : Bool)
+        → charged interval ahead (later due now + interval) rest
+          ≡ admitted interval ahead (later due now + interval) rest * interval
+        → charged interval ahead due rest ≡ admitted interval ahead due rest * interval
+        → cond verdict (interval + charged interval ahead (later due now + interval) rest)
+            (charged interval ahead due rest)
+          ≡ cond verdict (1 + admitted interval ahead (later due now + interval) rest)
+              (admitted interval ahead due rest)
+            * interval
+    go true taken _ =
+        omega only (taken, suc-mul (admitted interval ahead (later due now + interval) rest) interval)
+    go false _ taken = taken
+
+-- Nothing is taken up, or what is taken up fits in the stretch and `ahead`, even on top of the
+-- time that was due at its start.
+abbrev Fits : (ahead start span due taken : ℕ) → Type 0
+Fits ahead start span due taken =
+    (taken ≡ 0) ⊎ ((taken ≤ span + ahead) × (due + taken ≤ start + span + ahead))
+
+fits : (interval ahead start span due : ℕ) (times : List ℕ)
+    → Within start span times
+    → Fits ahead start span due (charged interval ahead due times)
+fits _ _ _ _ _ [] _ = inl refl
+fits interval ahead start span due (now ∷ rest) (early, late, others) =
+    go (admits interval ahead due now) refl
+      (fits interval ahead start span (later due now + interval) rest others)
+      (fits interval ahead start span due rest others)
+  where
+    go : (verdict : Bool)
+        → admits interval ahead due now ≡ verdict
+        → Fits ahead start span (later due now + interval)
+            (charged interval ahead (later due now + interval) rest)
+        → Fits ahead start span due (charged interval ahead due rest)
+        → Fits ahead start span due
+            (cond verdict (interval + charged interval ahead (later due now + interval) rest)
+              (charged interval ahead due rest))
+    go false _ _ same = same
+    go true passed (inl none) _ =
+        let (was_due, is_now) = later_is due now in
+        let next = admitted_is_due interval ahead due now passed in
+        inr (omega only (none, was_due, is_now, next, early, late),
+          omega only (none, was_due, is_now, next, early, late))
+    go true passed (inr (small, on_top)) _ =
+        let (was_due, is_now) = later_is due now in
+        let next = admitted_is_due interval ahead due now passed in
+        inr (omega only (small, on_top, was_due, is_now, next, early, late),
+          omega only (small, on_top, was_due, is_now, next, early, late))
+
+-- In any stretch of `span`, whatever was due before it and however the requests fall in it, the
+-- admitted ones at one interval each take up no more than `span + ahead`.
+pub never_more : (interval ahead due start span : ℕ) (times : List ℕ)
+    → Within start span times
+    → admitted interval ahead due times * interval ≤ span + ahead
+never_more interval ahead due start span times within =
+    let taken = charged_is interval ahead due times in
+    elim (fits interval ahead start span due times within) [
+      | inl none ↦ omega only (none, taken)
+      | inr (small, _) ↦ omega only (small, taken)
+    ]
+
+-- ---- The pace isn't empty
+
+-- A request that comes when one is due, or later, is admitted, if the allowance is at least one
+-- interval and the numbers are in range.
+pub on_time : (interval ahead due now : ℕ)
+    → now ≤ most
+    → ahead ≤ most
+    → interval ≤ ahead
+    → due ≤ now
+    → admits interval ahead due now ≡ true
+on_time interval ahead due now timed allowed paced on = grind_qf
+
+-- ---- Slots
+
+-- Every slot is one of the table's.
+pub slot_fits : (so_far : ℕ) (key : List ℕ) → so_far < slots → slot_from so_far key < slots
+slot_fits _ [] fits_so_far = fits_so_far
+slot_fits so_far (byte ∷ rest) _ = slot_fits ((so_far * 257 + byte) % slots) rest (mod-lt _ omega)
+
+pub slot_is_in_table : (key : List ℕ) → slot_of key < slots
+slot_is_in_table key = slot_fits 0 key omega
+
+-- ---- A table
+--
+-- A table serves requests one after another, each on what the one before left. A request is the
+-- key of the client that sent it, and the time.
+
+-- How many of the requests from one slot's clients are admitted.
+abbrev pub admitted_at : (slot interval ahead : ℕ) (table : List ℕ) → List (List ℕ × ℕ) → ℕ
+admitted_at _ _ _ _ [] = 0
+admitted_at slot interval ahead table ((key, now) ∷ rest) =
+    cond (eqb (slot_of key) slot && lets_in interval ahead key now table) 1 0
+    + admitted_at slot interval ahead (after interval ahead key now table) rest
+
+-- Each request's time is in a stretch that starts at `start` and lasts `span`.
+abbrev pub AllWithin : (start span : ℕ) → List (List ℕ × ℕ) → Type 0
+AllWithin _ _ [] = Unit {0}
+AllWithin start span ((_, now) ∷ rest) = (start ≤ now) × (now ≤ start + span) × AllWithin start span rest
+
+-- The times of the requests from one slot's clients.
+abbrev times_at : (slot : ℕ) → List (List ℕ × ℕ) → List ℕ
+times_at _ [] = []
+times_at slot ((key, now) ∷ rest) =
+    cond (eqb (slot_of key) slot) (now ∷ times_at slot rest) (times_at slot rest)
+
+times_are_within : (slot start span : ℕ) (requests : List (List ℕ × ℕ))
+    → AllWithin start span requests
+    → Within start span (times_at slot requests)
+times_are_within _ _ _ [] _ = tt
+times_are_within slot start span ((key, now) ∷ rest) (early, late, others) =
+    go (eqb (slot_of key) slot) (times_are_within slot start span rest others)
+  where
+    go : (mine : Bool)
+        → Within start span (times_at slot rest)
+        → Within start span (cond mine (now ∷ times_at slot rest) (times_at slot rest))
+    go true within = (early, late, within)
+    go false within = within
+
+-- A request leaves the table as long as it was.
+same_length : (interval ahead : ℕ) (key : List ℕ) (now : ℕ) (table : List ℕ)
+    → length (after interval ahead key now table) ≡ length table
+same_length interval ahead key now table = go (lets_in interval ahead key now table)
+  where
+    go : (verdict : Bool)
+        → length
+            (cond verdict
+              (set table (slot_of key) (later (due_at (slot_of key) table) now + interval)) table)
+          ≡ length table
+    go true = length-set table (slot_of key) (later (due_at (slot_of key) table) now + interval)
+    go false = refl
+
+-- A request from another slot's client leaves what is due at this one.
+pub others_change_nothing : (interval ahead : ℕ) (key : List ℕ) (now slot : ℕ) (table : List ℕ)
+    → eqb (slot_of key) slot ≡ false
+    → due_at slot (after interval ahead key now table) ≡ due_at slot table
+others_change_nothing interval ahead key now slot table other =
+    go (lets_in interval ahead key now table)
+  where
+    go : (verdict : Bool)
+        → due_at slot
+            (cond verdict
+              (set table (slot_of key) (later (due_at (slot_of key) table) now + interval)) table)
+          ≡ due_at slot table
+    go true =
+        get_or-set-ne table (slot_of key) slot
+          (later (due_at (slot_of key) table) now + interval) 0
+          ((eqb-eq-false_iff (slot_of key) slot).0 other)
+    go false = refl
+
+-- An admitted request moves on what is due at its own slot.
+own_is_moved : (interval ahead : ℕ) (key : List ℕ) (now : ℕ) (table : List ℕ)
+    → slot_of key < length table
+    → lets_in interval ahead key now table ≡ true
+    → due_at (slot_of key) (after interval ahead key now table)
+      ≡ later (due_at (slot_of key) table) now + interval
+own_is_moved interval ahead key now table fits_table passed =
+    subst
+      (λ verdict.
+        due_at (slot_of key)
+          (cond verdict
+            (set table (slot_of key) (later (due_at (slot_of key) table) now + interval)) table)
+        ≡ later (due_at (slot_of key) table) now + interval)
+      (sym passed)
+      (get_or-set_same table (slot_of key) (later (due_at (slot_of key) table) now + interval) 0
+        fits_table)
+
+-- A refused request changes nothing.
+refused_is_same : (interval ahead : ℕ) (key : List ℕ) (now : ℕ) (table : List ℕ)
+    → lets_in interval ahead key now table ≡ false
+    → after interval ahead key now table ≡ table
+refused_is_same interval ahead key now table refused =
+    subst
+      (λ verdict.
+        cond verdict (set table (slot_of key) (later (due_at (slot_of key) table) now + interval))
+          table
+        ≡ table)
+      (sym refused) refl
+
+-- One slot's share of a table's requests is admitted as if its clients were alone.
+alone : (slot interval ahead : ℕ) (table : List ℕ) (requests : List (List ℕ × ℕ))
+    → slot < length table
+    → admitted_at slot interval ahead table requests
+      ≡ admitted interval ahead (due_at slot table) (times_at slot requests)
+alone _ _ _ _ [] _ = refl
+alone slot interval ahead table ((key, now) ∷ rest) fits_table =
+    go (eqb (slot_of key) slot) refl (lets_in interval ahead key now table) refl
+      (alone slot interval ahead (after interval ahead key now table) rest
+        (omega only (fits_table, same_length interval ahead key now table)))
+  where
+    go : (mine : Bool)
+        → eqb (slot_of key) slot ≡ mine
+        → (verdict : Bool)
+        → lets_in interval ahead key now table ≡ verdict
+        → admitted_at slot interval ahead (after interval ahead key now table) rest
+          ≡ admitted interval ahead (due_at slot (after interval ahead key now table))
+              (times_at slot rest)
+        → cond (mine && verdict) 1 0
+          + admitted_at slot interval ahead (after interval ahead key now table) rest
+          ≡ admitted interval ahead (due_at slot table)
+              (cond mine (now ∷ times_at slot rest) (times_at slot rest))
+    go false other _ _ later_ones =
+        let kept = others_change_nothing interval ahead key now slot table other in
+        omega only
+          (later_ones, ap (λ due. admitted interval ahead due (times_at slot rest)) kept)
+    go true is_mine true passed later_ones =
+        let here : slot_of key ≡ slot = (eqb-eq-true_iff (slot_of key) slot).0 is_mine in
+        let moved : due_at slot (after interval ahead key now table)
+            ≡ later (due_at slot table) now + interval =
+          subst
+            (λ it.
+              due_at it (after interval ahead key now table) ≡ later (due_at it table) now + interval)
+            here
+            (own_is_moved interval ahead key now table (omega only (fits_table, here)) passed) in
+        let admitted_so : admits interval ahead (due_at slot table) now ≡ true =
+          subst (λ it. admits interval ahead (due_at it table) now ≡ true) here passed in
+        let counted : admitted interval ahead (due_at slot table) (now ∷ times_at slot rest)
+            ≡ 1 + admitted interval ahead (later (due_at slot table) now + interval) (times_at slot rest) =
+          subst
+            (λ verdict.
+              cond verdict
+                (1 + admitted interval ahead (later (due_at slot table) now + interval) (times_at slot rest))
+                (admitted interval ahead (due_at slot table) (times_at slot rest))
+              ≡ 1 + admitted interval ahead (later (due_at slot table) now + interval) (times_at slot rest))
+            (sym admitted_so) refl in
+        omega only
+          (later_ones, counted, ap (λ due. admitted interval ahead due (times_at slot rest)) moved)
+    go true is_mine false refused later_ones =
+        let here : slot_of key ≡ slot = (eqb-eq-true_iff (slot_of key) slot).0 is_mine in
+        let kept = refused_is_same interval ahead key now table refused in
+        let refused_so : admits interval ahead (due_at slot table) now ≡ false =
+          subst (λ it. admits interval ahead (due_at it table) now ≡ false) here refused in
+        let counted : admitted interval ahead (due_at slot table) (now ∷ times_at slot rest)
+            ≡ admitted interval ahead (due_at slot table) (times_at slot rest) =
+          subst
+            (λ verdict.
+              cond verdict
+                (1 + admitted interval ahead (later (due_at slot table) now + interval) (times_at slot rest))
+                (admitted interval ahead (due_at slot table) (times_at slot rest))
+              ≡ admitted interval ahead (due_at slot table) (times_at slot rest))
+            (sym refused_so) refl in
+        omega only
+          (later_ones, counted,
+            ap (λ it. admitted interval ahead (due_at slot it) (times_at slot rest)) kept)
+
+-- In any stretch of `span`, whatever the table held before it, and whatever the clients of
+-- other slots send in it, the admitted requests of one slot's clients at one interval each take up
+-- no more than `span + ahead`.
+pub never_more_at : (slot interval ahead start span : ℕ) (table : List ℕ)
+    (requests : List (List ℕ × ℕ))
+    → slot < length table
+    → AllWithin start span requests
+    → admitted_at slot interval ahead table requests * interval ≤ span + ahead
+never_more_at slot interval ahead start span table requests fits_table within =
+    subst (λ count. count * interval ≤ span + ahead)
+      (sym (alone slot interval ahead table requests fits_table))
+      (never_more interval ahead (due_at slot table) start span (times_at slot requests)
+        (times_are_within slot start span requests within))
+
+-- ---- For the program
+--
+-- The code reads a slot by its index, where the rule asks what is due at it. This says that the
+-- two are the same, in the words of a goal.
+pub due_is : (table : List ℕ) (slot due : ℕ) → get_elem? table slot ≡ some due → due_at slot table ≡ due
+due_is [] _ _ never = absurd (cc only never)
+due_is (first ∷ rest) zero due is = cc only is
+due_is (_ ∷ rest) (suc slot) due is = due_is rest slot due is

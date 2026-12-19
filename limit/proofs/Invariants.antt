@@ -1,0 +1,18 @@
+-- What holds each time round each loop.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌<◌
+from Rattle.limit.crate.given use slot_of-given
+use Rattle.limit.specs.Pace as pace
+from std.Path use ◌≡◌
+
+-- The bytes so far have made `slot`, so the rest of them finish the same slot. It is one of the
+-- table's, so the sum that makes the next one is small.
+abbrev pub slot_of {𝓁} : slot_of-given {𝓁, _}
+slot_of = record {
+  loop-byte = λ now.
+      (pace.slot_from now.slot now.byte-iterator ≡ pace.slot_of now.key.now)
+      × (now.slot < pace.slots);
+}

@@ -1,0 +1,64 @@
+//! An edge gate: it reads the head of one HTTP request, and answers whether to let it through.
+//!
+//! A proxy asks it about each request, and takes `204` for yes and `403` for no. The request is the
+//! gate's standard input and the answer its standard output, so whatever starts it for a connection
+//! gives it the socket as both. Its arguments are the rules: each is the start of a request line that
+//! is let through, such as `GET /health ` or `POST /api/v2/agent/`.
+//!
+//! `main`'s contract is the claim. Whatever bytes arrive, the program only reads its input and writes
+//! its output, and what it writes is the start of the answer that the `rule` crate's
+//! `specs/Request.antt` gives to what it read. It makes no other system call, so it opens no file
+//! and reaches no other host.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use std::env;
+use std::io::{self, Errno};
+
+const INPUT: u32 = 0;
+const OUTPUT: u32 = 1;
+
+/// It stops reading once it has this many bytes. A first line that is longer is refused.
+const LIMIT: usize = 8192;
+
+/// Reads until the head is whole, the input ends, or there are `LIMIT` bytes.
+fn read_head() -> Result<Vec<u8>, Errno>
+    requires io { [] ≡ io.old }
+    always io { specs.Own specs.Reading io.log }
+    ensures io { elim result [ Ok head ↦ specs.HasRead io.new head | Err _ ↦ ⊤ ] }
+{
+    let mut head = Vec::new();
+    let mut buffer = [0; 1024];
+    'reading: loop {
+        if head.len() >= LIMIT {
+            return Ok(head);
+        }
+        let count = io::read(INPUT, &mut buffer)?;
+        if count == 0 {
+            return Ok(head);
+        }
+        head.extend_from_slice(buffer.split_at(count).0);
+        if rule::is_complete(head.as_slice()) {
+            return Ok(head);
+        }
+    }
+}
+
+#[never_panics]
+fn main() -> u8
+    always io { specs.Own (specs.Gating (specs.rules_of this-call.inputs.arguments)) io.log }
+    ensures io { specs.Exits (specs.rules_of this-call.inputs.arguments) result (specs.all_calls io.log) }
+{
+    let mut rules = env::args();
+    let _path = rules.next_bytes();
+    let head = match read_head() {
+        Ok(head) => head,
+        Err(_) => return 1,
+    };
+    let answer = rule::reply(rules, head.as_slice());
+    match io::write_all(OUTPUT, answer) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}

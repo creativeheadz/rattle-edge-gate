@@ -1,0 +1,12 @@
+-- Theorems about the rule. No contract rests on them: they say what the rule means.
+
+-- Facts about the rule's functions on text.
+pub mod Texts
+-- Every request that the rule admits is as `Shape.Admitted` says.
+pub mod Sound
+-- The rule admits every request that is as `Shape.Admitted` says.
+pub mod Complete
+-- What an admitted path says to an application that reads its codes.
+pub mod Codes
+-- Facts about `Head`'s reading of the headers.
+pub mod Heads

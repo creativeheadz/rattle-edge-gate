@@ -1,0 +1,7 @@
+-- What the gate promises, for `main`'s contract to cite: what its system calls are.
+--
+-- The rule that it follows is the `rule` crate's, in rule/specs/Request.antt.
+
+pub mod Claim
+
+pub from Claim use *

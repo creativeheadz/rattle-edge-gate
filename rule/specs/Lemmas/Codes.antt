@@ -1,0 +1,144 @@
+-- What an admitted path says to an application that reads its codes.
+--
+-- `Request.decode` reads a text as an application does: a `%` and the two bytes after it are one
+-- byte. These theorems say what it gives for a path that the rule admits: the bytes that the path's
+-- pieces say, which have no `..`, no `//` and no `%`, and whose letters outside ASCII are UTF-8. So
+-- an application reads the same folders whether it reads the codes once, twice or not at all.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
+from Rattle.rule.specs.Lemmas.Texts use plain_is_no_percent
+from Rattle.rule.specs.Request use decode, hex, is_path_byte, is_upper, may_be_coded, utf8
+from Rattle.rule.specs.Shape use
+    Admitted, Each, Has, Piece, Right, code, line_of, may_be_said, plain, said, written
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- Any byte but `%`.
+abbrev pub no_percent : ℕ → Bool
+no_percent byte = not (eqb byte b'%')
+
+is_false : (test : Bool) → not test ≡ true → test ≡ false
+is_false false _ = refl
+is_false true wrong = absurd (cc only wrong)
+
+no_percent_if_said : (byte : ℕ) → may_be_said byte ≡ true → no_percent byte ≡ true
+no_percent_if_said byte ok = grind_qf
+
+no_percent_if_upper : (byte : ℕ) → is_upper byte ≡ true → no_percent byte ≡ true
+no_percent_if_upper byte ok = grind_qf
+
+said_if_plain : (byte : ℕ) → is_path_byte byte ≡ true → may_be_said byte ≡ true
+said_if_plain byte ok = grind_qf
+
+said_if_coded : (byte : ℕ) → may_be_coded byte ≡ true → may_be_said byte ≡ true
+said_if_coded byte ok = grind_qf
+
+each_weaker : (test other : ℕ → Bool) (text : List ℕ)
+    → ((byte : ℕ) → test byte ≡ true → other byte ≡ true)
+    → Each test text
+    → Each other text
+each_weaker _ _ [] _ _ = tt
+each_weaker test other (byte ∷ rest) weaker (first, others) =
+    (weaker byte first, each_weaker test other rest weaker others)
+
+-- ---- Reading a text
+
+-- A text with no `%` is read as itself, and what comes after it is read on its own.
+pub decode_after_plain : (front back : List ℕ)
+    → Each no_percent front
+    → decode 0 0 (front ++ back) ≡ front ++ decode 0 0 back
+decode_after_plain [] _ _ = refl
+decode_after_plain (byte ∷ rest) back (first, others) =
+    subst
+      (λ test.
+        cond test (decode 2 0 (rest ++ back)) (byte ∷ decode 0 0 (rest ++ back))
+        ≡ byte ∷ (rest ++ decode 0 0 back))
+      (sym (is_false (eqb byte b'%') first))
+      (ap (byte ∷◌) (decode_after_plain rest back others))
+
+pub decode_plain : (text : List ℕ) → Each no_percent text → decode 0 0 text ≡ text
+decode_plain text ok =
+    ap (decode 0 0) (sym (append-nil text)) ∙ decode_after_plain text [] ok ∙ append-nil text
+
+-- Pieces that are each right are read as what they say, and what comes after them is read on its
+-- own.
+pub decode_written : (pieces : List Piece) (back : List ℕ)
+    → Right pieces
+    → decode 0 0 (written pieces ++ back) ≡ said pieces ++ decode 0 0 back
+decode_written [] _ _ = refl
+decode_written (plain byte ∷ rest) back (as_it_is, others) =
+    subst
+      (λ test.
+        cond test (decode 2 0 (written rest ++ back)) (byte ∷ decode 0 0 (written rest ++ back))
+        ≡ byte ∷ (said rest ++ decode 0 0 back))
+      (sym (plain_is_no_percent byte as_it_is))
+      (ap (byte ∷◌) (decode_written rest back others))
+decode_written (code high low ∷ rest) back (_, _, _, others) =
+    ap ((16 * hex high + hex low) ∷◌) (decode_written rest back others)
+
+-- So a text that is written in such pieces is read as what they say.
+pub decode_pieces : (text : List ℕ) (pieces : List Piece)
+    → text ≡ written pieces
+    → Right pieces
+    → decode 0 0 text ≡ said pieces
+decode_pieces text pieces wrote right =
+    ap (decode 0 0) (wrote ∙ sym (append-nil (written pieces)))
+    ∙ decode_written pieces [] right
+    ∙ append-nil (said pieces)
+
+-- Each byte that they say is one that a path may write as it is, or that a code may say.
+pub said_is_allowed : (pieces : List Piece) → Right pieces → Each may_be_said (said pieces)
+said_is_allowed [] _ = tt
+said_is_allowed (plain byte ∷ rest) (as_it_is, others) =
+    (said_if_plain byte as_it_is, said_is_allowed rest others)
+said_is_allowed (code high low ∷ rest) (_, _, coded, others) =
+    (said_if_coded (16 * hex high + hex low) coded, said_is_allowed rest others)
+
+-- ---- An admitted head
+
+mod _ {rules : List (List ℕ)} {head : List ℕ} (it : Admitted rules head) where
+  -- An application that reads the path's codes reads what its pieces say.
+  pub reads : decode 0 0 it.path ≡ said it.pieces
+  reads = decode_pieces it.path it.pieces it.wrote it.right
+
+  -- What it reads is UTF-8: each letter outside ASCII is written in the one way that is allowed.
+  pub reads_letters : utf8 0 0 (decode 0 0 it.path) ≡ true
+  reads_letters = subst (λ text. utf8 0 0 text ≡ true) (sym reads) it.lettered
+
+  -- Each byte that it reads is a space, prints or is past `~`, and none is a `%` or a `\`.
+  pub reads_allowed : Each may_be_said (decode 0 0 it.path)
+  reads_allowed = subst (Each may_be_said) (sym reads) (said_is_allowed it.pieces it.right)
+
+  -- It reads no `..` and no `//`.
+  pub reads_no_dots : ¬ Has (bytes "..") (decode 0 0 it.path)
+  reads_no_dots has = it.no_dots (subst (Has (bytes "..")) reads has)
+
+  pub reads_no_slashes : ¬ Has (bytes "//") (decode 0 0 it.path)
+  reads_no_slashes has = it.no_slashes (subst (Has (bytes "//")) reads has)
+
+  -- An application that reads the codes twice reads the same path.
+  pub reads_twice : decode 0 0 (decode 0 0 it.path) ≡ decode 0 0 it.path
+  reads_twice =
+      decode_plain (decode 0 0 it.path)
+        (each_weaker may_be_said no_percent (decode 0 0 it.path) no_percent_if_said reads_allowed)
+
+  -- Read with its codes, the line is still the method, a space and what the path says.
+  pub reads_line : decode 0 0 (line_of it.method it.path it.query it.version)
+      ≡ it.method ++ b' ' ∷ (said it.pieces ++ decode 0 0 (it.query ++ b' ' ∷ it.version))
+  reads_line =
+      decode_after_plain it.method (b' ' ∷ ((it.path ++ it.query) ++ b' ' ∷ it.version))
+        (each_weaker is_upper no_percent it.method no_percent_if_upper it.capitals)
+      ∙ ap (λ text. it.method ++ b' ' ∷ decode 0 0 text)
+          (append_assoc it.path it.query (b' ' ∷ it.version)
+            ∙ ap (◌++ (it.query ++ b' ' ∷ it.version)) it.wrote)
+      ∙ ap (λ text. it.method ++ b' ' ∷ text)
+          (decode_written it.pieces (it.query ++ b' ' ∷ it.version) it.right)
+
+  -- A rule with no `%` in it is also the start of the line as an application reads it. So no
+  -- code gets a request past a rule that its plain form wouldn't pass.
+  pub reads_rule : Each no_percent it.rule
+      → decode 0 0 (line_of it.method it.path it.query it.version) ≡ it.rule ++ decode 0 0 it.more
+  reads_rule no_codes = ap (decode 0 0) (sym it.starts) ∙ decode_after_plain it.rule it.more no_codes

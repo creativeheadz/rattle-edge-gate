@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# The long-running proxy. `const_eval` is for its statics: a count of open connections, a count of
+# arguments, and the table of times that the pace keeps.
+rattle_binary(
+    name = "proxy",
+    const_eval = True,
+    deps = [
+        "//limit",
+        "//rule",
+        "@rattle//library/std",
+    ],
+)

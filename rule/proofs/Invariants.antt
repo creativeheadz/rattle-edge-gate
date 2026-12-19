@@ -1,0 +1,128 @@
+-- What holds each time round each loop.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌≤◌
+from Rattle.rule.crate.given use
+    all_names-given, all_upper-given, all_values-given, all_visible-given, any_prefix-given,
+    clean-given, frame-given, index_of-given, is_prefix-given, lettered-given, number-given,
+    outgoing-given, starts_lower-given, value_of-given
+use Rattle.rule.specs.Head as head
+use Rattle.rule.specs.Request as request
+from native.List use drop, length
+from std.Path use ◌≡◌
+
+-- The bytes so far have no mark, so the first one is as far again as it is in the rest.
+abbrev pub index_of {𝓁} : index_of-given {𝓁, _}
+index_of = record {
+  loop-byte = λ now.
+      (now.index + request.index_of now.mark now.byte-iterator ≡ request.index_of now.mark now.text.now)
+      × (now.index + length now.byte-iterator ≡ length now.text.now);
+}
+
+-- The bytes so far have passed, so the answer is that of the rest.
+abbrev pub all_upper {𝓁} : all_upper-given {𝓁, _}
+all_upper = record {
+  loop-byte = λ now.
+      request.every request.is_upper now.byte-iterator ≡ request.every request.is_upper now.text.now;
+}
+
+abbrev pub all_visible {𝓁} : all_visible-given {𝓁, _}
+all_visible = record {
+  loop-byte = λ now.
+      request.every request.is_visible now.byte-iterator
+      ≡ request.every request.is_visible now.text.now;
+}
+
+abbrev pub all_names {𝓁} : all_names-given {𝓁, _}
+all_names = record {
+  loop-byte = λ now.
+      request.every head.is_name_byte now.byte-iterator ≡ request.every head.is_name_byte now.text.now;
+}
+
+abbrev pub all_values {𝓁} : all_values-given {𝓁, _}
+all_values = record {
+  loop-byte = λ now.
+      request.every head.is_value_byte now.byte-iterator
+      ≡ request.every head.is_value_byte now.text.now;
+}
+
+-- The bytes so far have passed, so the answer is that of the rest, read from where the code that is
+-- being read stands. No code is being read when `left` is nothing, and `high` is one digit's worth.
+abbrev pub clean {𝓁} : clean-given {𝓁, _}
+clean = record {
+  loop-byte = λ now.
+      (request.clean now.left now.high now.last now.byte-iterator
+        ≡ request.clean 0 0 now.previous now.text.now)
+      × (now.high ≤ 15)
+      × (now.left * now.high ≡ now.high);
+}
+
+-- The bytes so far have said letters that are whole, or the start of one. So the answer is that of
+-- what the rest says, from where the code and the letter that are being read stand.
+abbrev pub lettered {𝓁} : lettered-given {𝓁, _}
+lettered = record {
+  loop-byte = λ now.
+      (request.utf8 now.more now.first (request.decode now.left now.high now.byte-iterator)
+        ≡ request.utf8 0 0 (request.decode 0 0 now.text.now))
+      × (now.high ≤ 15)
+      × (now.left * now.high ≡ now.high);
+}
+
+-- The prefix so far has matched the text's first `index` bytes.
+abbrev pub is_prefix {𝓁} : is_prefix-given {𝓁, _}
+is_prefix = record {
+  loop-wanted = λ now.
+      (request.is_prefix now.wanted-iterator (drop now.index now.text.now)
+        ≡ request.is_prefix now.prefix.now now.text.now)
+      × (now.index ≤ length now.text.now);
+}
+
+abbrev pub starts_lower {𝓁} : starts_lower-given {𝓁, _}
+starts_lower = record {
+  loop-letter = λ now.
+      (head.starts_lower now.letter-iterator (drop now.index now.name.now)
+        ≡ head.starts_lower now.wanted.now now.name.now)
+      × (now.index ≤ length now.name.now);
+}
+
+-- The digits so far make `value`, so the rest of them finish the same number.
+abbrev pub number {𝓁} : number-given {𝓁, _}
+number = record {
+  loop-byte = λ now. head.number now.value now.byte-iterator ≡ head.number now.so_far now.digits.now;
+}
+
+-- No rule so far is a prefix. The rules that are left get fewer, so the loop ends.
+abbrev pub any_prefix {𝓁} : any_prefix-given {𝓁, _}
+any_prefix = record {
+  loop-rules = λ now.
+      request.any_prefix now.rules now.line.now ≡ request.any_prefix now.args.rules now.line.now;
+  loop-rules-measure = λ now. length now.rules;
+}
+
+-- `at` bytes of the text are behind, and reading the rest gives what reading it all would. The
+-- rest gets shorter with each line, so the loop ends.
+abbrev pub frame {𝓁} : frame-given {𝓁, _}
+frame = record {
+  lines = λ now.
+      (now.at + length now.rest.now ≡ length now.text.now)
+      × (head.frame (length now.rest.now) now.seen now.length now.at now.rest.now
+        ≡ head.framing now.start (drop now.start now.text.now));
+  lines-measure = λ now. length now.rest;
+}
+
+-- Nothing is claimed of what `outgoing` makes, so its loop has only to end. The rest gets shorter
+-- with each line.
+abbrev pub outgoing {𝓁} : outgoing-given {𝓁, _}
+outgoing = record {
+  lines = λ now. length now.rest.now ≤ length now.head.now;
+  lines-measure = λ now. length now.rest;
+}
+
+-- Nothing is claimed of what `value_of` finds either. The rest gets shorter with each line.
+abbrev pub value_of {𝓁} : value_of-given {𝓁, _}
+value_of = record {
+  lines = λ now. length now.rest.now ≤ length now.head.now;
+  lines-measure = λ now. length now.rest;
+}

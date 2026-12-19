@@ -1,0 +1,47 @@
+-- What holds each time round each loop.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌
+from Rattle.mask.crate.given use hide-given, masked-given, number-given, read_all-given, word_length-given
+from Rattle.mask.specs.Claim use HasRead
+use Rattle.mask.specs.Mask as spec
+from native.List use length
+from std.List use ◌++◌
+from std.Path use ◌≡◌
+
+-- The bytes so far are of the word, so it is as long again as the word that the rest starts with.
+abbrev pub word_length {𝓁} : word_length-given {𝓁, _}
+word_length = record {
+  loop-byte = λ now.
+      (now.count + spec.word_length now.byte-iterator ≡ spec.word_length now.text.now)
+      × (now.count + length now.byte-iterator ≡ length now.text.now);
+}
+
+-- A star has been added for each byte so far, so the rest of them complete the word's stars.
+abbrev pub hide {𝓁} : hide-given {𝓁, _}
+hide = record {
+  loop-_byte = λ now.
+      now.out.old ++ spec.stars (length now._byte-iterator)
+      ≡ now.args.out.old ++ spec.stars (length now.word.now);
+}
+
+-- What is out is the masked form of what is behind, and the rest gets shorter with each step.
+abbrev pub masked {𝓁} : masked-given {𝓁, _}
+masked = record {
+  words = λ now. now.out ++ spec.masked now.most now.rest.now ≡ spec.masked now.most now.text.now;
+  words-measure = λ now. length now.rest;
+}
+
+-- The digits so far make `value`, so the rest of them finish the same number.
+abbrev pub number {𝓁} : number-given {𝓁, _}
+number = record {
+  loop-byte = λ now. spec.number now.value now.byte-iterator ≡ spec.number now.so_far now.digits.now;
+}
+
+-- The calls so far have read just the text, and the buffer is still its full size.
+abbrev pub read_all {𝓁} : read_all-given {𝓁, _}
+read_all = record {
+  reading = λ now. HasRead now.io.now now.text × (length now.buffer ≡ 4096);
+}

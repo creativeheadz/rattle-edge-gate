@@ -1,0 +1,51 @@
+-- The gate's theorem in one line: it says yes only to a request that is as `Admitted` says.
+--
+-- The two answers first differ in their tenth byte: `HTTP/1.1 2..` lets a request through, and
+-- `HTTP/1.1 4..` turns it away. So that byte is where the gate's verdict is. This file ties what
+-- `main` promises of the program's system calls to what `Sound.antt` proves of the rule.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Rattle.gate.crate.proofs.Calls use gating_plainly
+from Rattle.rule.specs.Lemmas.Sound use admitted
+from Rattle.gate.specs.Claim use Gating
+from Rattle.rule.specs.Request use admits, allowed, refused, reply
+from Rattle.rule.specs.Shape use Admitted
+from Rattle.std.specs.System.Io use Exchange, bytes_in, bytes_out
+from native.List use get_or, get_or-append, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A text that has a byte other than 0 at an index is longer than that index.
+has_byte : (text : List ℕ) (index byte : ℕ) → get_or text index 0 ≡ suc byte → index < length text
+has_byte [] _ _ never = absurd (omega only never)
+has_byte (_ ∷ _) zero _ _ = omega
+has_byte (_ ∷ rest) (suc index) byte is = omega only (has_byte rest index byte is)
+
+-- Text that starts an answer and has `2` as its tenth byte starts no refusal.
+is_yes : (rules : List (List ℕ)) (head written left : List ℕ)
+    → written ++ left ≡ reply rules head
+    → get_or written 9 0 ≡ b'2'
+    → admits rules head ≡ true
+is_yes rules head written left is_start tenth = go (admits rules head) refl
+  where
+    go : (verdict : Bool) → admits rules head ≡ verdict → verdict ≡ true
+    go true _ = refl
+    go false denied =
+        let long : 9 < length written = has_byte written 9 49 tenth in
+        let turned_away : written ++ left ≡ refused =
+          is_start ∙ ap (λ (verdict : Bool). cond verdict allowed refused) denied in
+        let four : get_or written 9 0 ≡ b'4' =
+          sym (get_or-append written left 0 9 long) ∙ ap (λ text. get_or text 9 0) turned_away in
+        absurd (omega only (tenth, four))
+
+-- If the tenth byte that the program has written is `2`, then what it has read is a request that
+-- the rule admits: one clean line that starts with a rule, as `Admitted` spells out.
+pub yes_means_admitted : (rules : List (List ℕ)) (calls : List Exchange)
+    → Gating rules calls
+    → get_or (bytes_out 1 calls) 9 0 ≡ b'2'
+    → Admitted rules (bytes_in 0 calls)
+yes_means_admitted rules calls gating tenth =
+    let (_, left, is_start) = gating_plainly rules calls gating in
+    admitted rules (bytes_in 0 calls)
+      (is_yes rules (bytes_in 0 calls) (bytes_out 1 calls) left is_start tenth)

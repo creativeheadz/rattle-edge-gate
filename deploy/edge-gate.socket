@@ -1,0 +1,18 @@
+# The gate's door. systemd listens here, and starts one edge-gate@.service for each connection.
+#
+# Install as /etc/systemd/system/edge-gate.socket, then: systemctl enable --now edge-gate.socket
+
+[Unit]
+Description=Edge gate: answers a proxy's question about each request
+
+[Socket]
+ListenStream=/run/edge-gate/gate.sock
+# Only the proxy's group may ask. On Debian and Ubuntu, nginx runs as www-data.
+SocketUser=root
+SocketGroup=www-data
+SocketMode=0660
+Accept=yes
+MaxConnections=256
+
+[Install]
+WantedBy=sockets.target

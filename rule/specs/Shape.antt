@@ -1,0 +1,98 @@
+-- What an admitted head looks like, in words that don't compute.
+--
+-- `Request.antt` is a rule that runs. This file says the same thing as a list of facts, which is easier
+-- to read and to argue with. `Lemmas/Sound.antt` proves that every head that the rule admits is as
+-- `Admitted` says, and `Lemmas/Complete.antt` proves that the rule admits every such head.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌
+from Rattle.rule.specs.Request use
+    hex, http_1_0, http_1_1, is_hex, is_path_byte, is_upper, is_visible, may_be_coded, utf8
+from native.List use length
+from std.Bool use Bool, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- Every byte passes the test.
+abbrev pub Each : (test : ℕ → Bool) → List ℕ → Type 0
+Each _ [] = Unit {0}
+Each test (byte ∷ rest) = (test byte ≡ true) × Each test rest
+
+-- The text has this part somewhere in it.
+abbrev pub Has : (part text : List ℕ) → Type 0
+Has part text = (left right : List ℕ) × (left ++ part ++ right ≡ text)
+
+-- The rule is one of the list.
+abbrev pub In : (rule : List ℕ) → List (List ℕ) → Type 0
+In _ [] = ⊥
+In rule (first ∷ rest) = (rule ≡ first) ⊎ In rule rest
+
+-- ---- A path, in pieces
+--
+-- A path is written in pieces. A piece is a byte as it is, or a code: a `%` and two hex digits.
+pub data Piece : Type 0 where
+  plain : (byte : ℕ) → Piece
+  code : (high low : ℕ) → Piece
+
+-- The bytes that the pieces are written with.
+abbrev pub written : List Piece → List ℕ
+written [] = []
+written (plain byte ∷ rest) = byte ∷ written rest
+written (code high low ∷ rest) = b'%' ∷ high ∷ low ∷ written rest
+
+-- The bytes that the pieces say: one for each piece.
+abbrev pub said : List Piece → List ℕ
+said [] = []
+said (plain byte ∷ rest) = byte ∷ said rest
+said (code high low ∷ rest) = (16 * hex high + hex low) ∷ said rest
+
+-- Each piece is right: a byte that a path may write as it is, or two hex digits for a byte that a
+-- code may say. That is a space or a byte that prints, other than `%`, `.`, `/` and `\`, or any
+-- byte past `~`.
+abbrev pub Right : List Piece → Type 0
+Right [] = Unit {0}
+Right (plain byte ∷ rest) = (is_path_byte byte ≡ true) × Right rest
+Right (code high low ∷ rest) =
+    (is_hex high ≡ true) × (is_hex low ≡ true) × (may_be_coded (16 * hex high + hex low) ≡ true)
+    × Right rest
+
+-- What a code may say, or a path may write as it is.
+abbrev pub may_be_said : ℕ → Bool
+may_be_said byte = is_path_byte byte || may_be_coded byte
+
+-- A method, a space, a path and its query, a space and a version.
+abbrev pub line_of : (method path query version : List ℕ) → List ℕ
+line_of method path query version = method ++ b' ' ∷ ((path ++ query) ++ b' ' ∷ version)
+
+pub record Admitted (rules : List (List ℕ)) (head : List ℕ) : Type 0 where
+  pub method : List ℕ
+  pub path : List ℕ
+  pub query : List ℕ
+  pub version : List ℕ
+  pub rest : List ℕ
+  -- The head is one such line, a line feed, and anything at all.
+  pub parts : head ≡ line_of method path query version ++ b'\n' ∷ rest
+  -- The method is one capital letter or more.
+  pub capitals : Each is_upper method
+  pub named : 0 < length method
+  -- The path starts with a slash. It is written in pieces, and each is right: a letter, a digit or
+  -- one of - . / _ ~ as it is, or a code for a byte that a code may say.
+  pub rooted : (tail : List ℕ) × (path ≡ b'/' ∷ tail)
+  pub pieces : List Piece
+  pub wrote : path ≡ written pieces
+  pub right : Right pieces
+  -- What the path says can't climb out of a folder, or name an empty one.
+  pub no_dots : ¬ Has (bytes "..") (said pieces)
+  pub no_slashes : ¬ Has (bytes "//") (said pieces)
+  -- Its bytes past `~` are letters, each written in the one way that UTF-8 allows.
+  pub lettered : utf8 0 0 (said pieces) ≡ true
+  -- The query is empty, or a `?` and bytes that print.
+  pub asked : (query ≡ []) ⊎ ((tail : List ℕ) × (query ≡ b'?' ∷ tail))
+  pub visible : Each is_visible query
+  pub versioned : (version ≡ http_1_1) ⊎ (version ≡ http_1_0)
+  -- The line starts with one of the rules.
+  pub rule : List ℕ
+  pub more : List ℕ
+  pub listed : In rule rules
+  pub starts : rule ++ more ≡ line_of method path query version

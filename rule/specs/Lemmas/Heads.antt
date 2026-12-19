@@ -1,0 +1,277 @@
+-- Facts about `Head.antt`'s reading of the headers, for the proof of the code that does it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.rule.specs.Head use
+    counted, frame, framing, header, is_header, lower, name_of, named, screen, starts_lower, stated, turn
+from Rattle.rule.specs.Lemmas.Sound use admitted
+from Rattle.rule.specs.Lemmas.Texts use drop_at
+from Rattle.rule.specs.Request use admits, after, before, index_of, same
+from Rattle.rule.specs.Shape use Admitted
+from native.Bool use eqb, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use drop, drop_of_length-le, get_elem?, length, length-drop
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- What is after a mark is shorter than the text, unless the text is empty.
+pub after_is_shorter : (mark : ℕ) (text : List ℕ) (most : ℕ)
+    → length text ≤ suc most
+    → length (after mark text) ≤ most
+after_is_shorter mark text most few =
+    omega only (few, length-drop (suc (index_of mark text)) text)
+
+-- ---- A turn asks how to go on only about what is after its first line
+
+mod _ (go_on other : (seen : Bool) (so_far at : ℕ) (rest : List ℕ) → Option (ℕ × ℕ))
+    (rest : List ℕ)
+    (same_after : (seen : Bool) (so_far at : ℕ) → go_on seen so_far at rest ≡ other seen so_far at rest)
+    where
+  counted_same : (next : ℕ) (length : Option ℕ)
+      → counted go_on next rest length ≡ counted other next rest length
+  counted_same _ none = refl
+  counted_same next (some length) = same_after true length next
+
+  header_same : (seen : Bool) (so_far next : ℕ) (line : List ℕ)
+      → header go_on seen so_far next rest line ≡ header other seen so_far next rest line
+  header_same seen so_far next line =
+      ap
+        (λ with_length.
+          cond (named (bytes "transfer-encoding") (name_of line)) none
+            (cond (named (bytes "content-length") (name_of line)) (cond seen none with_length)
+              (go_on seen so_far next rest)))
+        (counted_same next (stated line))
+      ∙ ap
+          (λ plain.
+            cond (named (bytes "transfer-encoding") (name_of line)) none
+              (cond (named (bytes "content-length") (name_of line))
+                (cond seen none (counted other next rest (stated line)))
+                plain))
+          (same_after seen so_far next)
+
+pub turn_same :
+    (go_on other : (seen : Bool) (so_far at : ℕ) (rest : List ℕ) → Option (ℕ × ℕ))
+    (seen : Bool) (so_far at : ℕ) (text : List ℕ)
+    → ((seen : Bool) (so_far at : ℕ)
+        → go_on seen so_far at (after b'\n' text) ≡ other seen so_far at (after b'\n' text))
+    → turn go_on seen so_far at text ≡ turn other seen so_far at text
+turn_same go_on other seen so_far at text same_after =
+    let line = before b'\n' text in
+    let next = at + suc (index_of b'\n' text) in
+    ap
+      (λ said.
+        cond (ltb (index_of b'\n' text) (length text))
+          (cond (same line (bytes "\r")) (some (next, so_far)) (cond (is_header line) said none))
+          none)
+      (header_same go_on other (after b'\n' text) same_after seen so_far next line)
+
+-- ---- More turns than the text has bytes change nothing
+
+frame_more : (turns : ℕ) (seen : Bool) (so_far at : ℕ) (text : List ℕ)
+    → length text ≤ turns
+    → frame (suc turns) seen so_far at text ≡ frame turns seen so_far at text
+frame_more zero _ _ _ [] _ = refl
+frame_more zero _ _ _ (_ ∷ _) wrong = absurd (omega only wrong)
+frame_more (suc turns) seen so_far at text few =
+    turn_same (frame (suc turns)) (frame turns) seen so_far at text λ seen' so_far' at'.
+      frame_more turns seen' so_far' at' (after b'\n' text) (after_is_shorter b'\n' text turns few)
+
+pub frame_enough : (turns : ℕ) (seen : Bool) (so_far at : ℕ) (text : List ℕ)
+    → length text ≤ turns
+    → frame turns seen so_far at text ≡ frame (length text) seen so_far at text
+frame_enough zero _ _ _ [] _ = refl
+frame_enough zero _ _ _ (_ ∷ _) wrong = absurd (omega only wrong)
+frame_enough (suc turns) seen so_far at text few =
+    let cases : (length text ≤ turns) ⊎ (length text ≡ suc turns) = omega only few in
+    elim cases [
+      | inl fewer ↦
+          frame_more turns seen so_far at text fewer ∙ frame_enough turns seen so_far at text fewer
+      | inr all ↦ ap (λ count. frame count seen so_far at text) (sym all)
+    ]
+
+-- ---- One turn of the loop
+
+-- With as many turns as its text has bytes, `frame` is one turn and then the same again for the
+-- rest. This is what one round of the code's loop does.
+pub frame_turn : (seen : Bool) (so_far at : ℕ) (text : List ℕ)
+    → frame (length text) seen so_far at text
+      ≡ turn (λ seen' so_far' at' rest. frame (length rest) seen' so_far' at' rest) seen so_far at text
+frame_turn _ _ _ [] = refl
+frame_turn seen so_far at (first ∷ others) =
+    turn_same (frame (length others))
+      (λ seen' so_far' at' rest. frame (length rest) seen' so_far' at' rest) seen so_far at
+      (first ∷ others) λ seen' so_far' at'.
+        frame_enough (length others) seen' so_far' at' (after b'\n' (first ∷ others))
+          (after_is_shorter b'\n' (first ∷ others) (length others) omega)
+
+-- ---- Each way out of the loop
+--
+-- The code reads a line, and then leaves the loop or goes round again. Each of these says what
+-- `frame` is on one of those ways, given what the code has just tested.
+
+mod _ (seen : Bool) (so_far at : ℕ) (text : List ℕ) where
+  abbrev again : (seen : Bool) (so_far at : ℕ) (rest : List ℕ) → Option (ℕ × ℕ)
+  again seen' so_far' at' rest = frame (length rest) seen' so_far' at' rest
+
+  abbrev line : List ℕ
+  line = before b'\n' text
+
+  abbrev next : ℕ
+  next = at + suc (index_of b'\n' text)
+
+  abbrev rest : List ℕ
+  rest = after b'\n' text
+
+  abbrev said : Option (ℕ × ℕ)
+  said = header again seen so_far next rest line
+
+  abbrev if_line : Option (ℕ × ℕ)
+  if_line = cond (same line (bytes "\r")) (some (next, so_far)) (cond (is_header line) said none)
+
+  abbrev whole : Option (ℕ × ℕ)
+  whole = frame (length text) seen so_far at text
+
+  -- No line ends here, so the head isn't whole.
+  pub frame_unfinished : index_of b'\n' text ≡ length text → whole ≡ none
+  frame_unfinished all =
+      let never : ltb (index_of b'\n' text) (length text) ≡ false =
+        (ltb-eq-false_iff (index_of b'\n' text) (length text)).1 (omega only all) in
+      frame_turn seen so_far at text ∙ ap (λ (found : Bool). cond found if_line none) never
+
+  mod _ (ends : index_of b'\n' text < length text) where
+    a_line : whole ≡ if_line
+    a_line =
+        let found : ltb (index_of b'\n' text) (length text) ≡ true =
+          (ltb-eq-true_iff (index_of b'\n' text) (length text)).1 ends in
+        frame_turn seen so_far at text ∙ ap (λ (found' : Bool). cond found' if_line none) found
+
+    -- An empty line: the head ends here.
+    pub frame_ends : same line (bytes "\r") ≡ true → whole ≡ some (next, so_far)
+    frame_ends empty =
+        a_line
+        ∙ ap (λ (is_empty : Bool). cond is_empty (some (next, so_far)) (cond (is_header line) said none))
+            empty
+
+    mod _ (full : same line (bytes "\r") ≡ false) where
+      some_line : whole ≡ cond (is_header line) said none
+      some_line =
+          a_line
+          ∙ ap
+              (λ (is_empty : Bool).
+                cond is_empty (some (next, so_far)) (cond (is_header line) said none))
+              full
+
+      -- A line that is no header.
+      pub frame_no_header : is_header line ≡ false → whole ≡ none
+      frame_no_header bad = some_line ∙ ap (λ (good : Bool). cond good said none) bad
+
+      mod _ (good : is_header line ≡ true) where
+        a_header : whole ≡ said
+        a_header = some_line ∙ ap (λ (good' : Bool). cond good' said none) good
+
+        abbrev if_plain : Option (ℕ × ℕ)
+        if_plain =
+            cond (named (bytes "content-length") (name_of line))
+              (cond seen none (counted again next rest (stated line)))
+              (again seen so_far next rest)
+
+        -- A body in chunks.
+        pub frame_chunked : named (bytes "transfer-encoding") (name_of line) ≡ true → whole ≡ none
+        frame_chunked chunked = a_header ∙ ap (λ (is : Bool). cond is none if_plain) chunked
+
+        mod _ (unchunked : named (bytes "transfer-encoding") (name_of line) ≡ false) where
+          not_chunked : whole ≡ if_plain
+          not_chunked = a_header ∙ ap (λ (is : Bool). cond is none if_plain) unchunked
+
+          -- Any other header: go on with the rest.
+          pub frame_plain : named (bytes "content-length") (name_of line) ≡ false
+              → whole ≡ again seen so_far next rest
+          frame_plain other =
+              not_chunked
+              ∙ ap
+                  (λ (is : Bool).
+                    cond is (cond seen none (counted again next rest (stated line)))
+                      (again seen so_far next rest))
+                  other
+
+          mod _ (lengthy : named (bytes "content-length") (name_of line) ≡ true) where
+            a_length : whole ≡ cond seen none (counted again next rest (stated line))
+            a_length =
+                not_chunked
+                ∙ ap
+                    (λ (is : Bool).
+                      cond is (cond seen none (counted again next rest (stated line)))
+                        (again seen so_far next rest))
+                    lengthy
+
+            -- A second length.
+            pub frame_second : seen ≡ true → whole ≡ none
+            frame_second twice =
+                a_length
+                ∙ ap (λ (is : Bool). cond is none (counted again next rest (stated line))) twice
+
+            mod _ (first : seen ≡ false) where
+              first_length : whole ≡ counted again next rest (stated line)
+              first_length =
+                  a_length
+                  ∙ ap (λ (is : Bool). cond is none (counted again next rest (stated line))) first
+
+              -- A length that isn't a number.
+              pub frame_no_length : stated line ≡ none → whole ≡ none
+              frame_no_length unstated = first_length ∙ ap (counted again next rest) unstated
+
+              -- A length: go on with it.
+              pub frame_length : (length' : ℕ) → stated line ≡ some length'
+                  → whole ≡ again true length' next rest
+              frame_length length' is = first_length ∙ ap (counted again next rest) is
+
+-- Going on is the same from the same place. The code and the rule write that place differently.
+pub again_same : (seen seen' : Bool) (so_far so_far' at at' : ℕ) (rest rest' : List ℕ)
+    → seen ≡ seen'
+    → so_far ≡ so_far'
+    → at ≡ at'
+    → rest ≡ rest'
+    → frame (length rest) seen so_far at rest ≡ frame (length rest') seen' so_far' at' rest'
+again_same _ _ _ _ _ _ _ _ same_seen same_length same_at same_rest =
+    λ i. frame (length (same_rest i)) (same_seen i) (same_length i) (same_at i) (same_rest i)
+
+-- ---- What a passed head is
+
+-- A head that may be passed on has a first line that the rule admits, so all that `Admitted` says
+-- holds of it.
+pub passed_is_admitted : (rules : List (List ℕ)) (text : List ℕ) (ends : ℕ × ℕ)
+    → screen rules text ≡ some ends
+    → Admitted rules text
+passed_is_admitted rules text ends passed = admitted rules text (go (admits rules text) refl passed)
+  where
+    go : (verdict : Bool)
+        → admits rules text ≡ verdict
+        → screen rules text ≡ some ends
+        → admits rules text ≡ true
+    go true is _ = is
+    go false is given =
+        let refused : screen rules text ≡ none =
+          ap (λ (verdict : Bool). cond verdict (framing (suc (index_of b'\n' text)) (after b'\n' text)) none)
+            is in
+        absurd (cc only (refused, given))
+
+-- ---- For the loop that compares a name
+
+-- The byte at the index is the next one that the name has to match, as a small letter.
+pub starts_lower-at : (wanted : List ℕ) (letter byte : ℕ) (name : List ℕ) (index : ℕ)
+    → get_elem? name index ≡ some byte
+    → starts_lower (letter ∷ wanted) (drop index name)
+      ≡ (eqb (lower byte) letter && starts_lower wanted (drop (index + 1) name))
+starts_lower-at wanted letter byte name index is =
+    let next : suc index ≡ index + 1 = omega in
+    ap (starts_lower (letter ∷ wanted)) (drop_at name index byte is)
+    ∙ ap (λ count. eqb (lower byte) letter && starts_lower wanted (drop count name)) next
+
+-- Past the end of the name, no byte is left to match.
+pub starts_lower-past : (wanted : List ℕ) (letter : ℕ) (name : List ℕ) (index : ℕ)
+    → length name ≤ index
+    → starts_lower (letter ∷ wanted) (drop index name) ≡ false
+starts_lower-past wanted letter name index past =
+    ap (starts_lower (letter ∷ wanted)) (drop_of_length-le name past)

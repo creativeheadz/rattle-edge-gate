@@ -1,0 +1,13 @@
+Edge gate
+Copyright 2026 creativeheadz
+
+This project is written in Rattle (https://github.com/anthropics/rattle), which is
+Copyright 2026 Anthropic PBC and licensed under the Apache License, Version 2.0.
+Building it needs a copy of Rattle next to it. None of Rattle is kept in this repository.
+
+Parts that come from Rattle:
+
+- MODULE.bazel names the Rust toolchain with a stanza copied from Rattle's own MODULE.bazel.
+- theory/sync.py writes theory/src, which this repository doesn't keep. One file there is a copy
+  of Rattle's library/std/specs/System/Io.antt without its child modules.
+- The proofs follow the patterns of Rattle's examples and cite lemmas of its libraries.

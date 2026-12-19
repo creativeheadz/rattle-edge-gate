@@ -1,0 +1,10 @@
+-- What the crate promises, for its contracts to cite.
+--
+-- `Pace` is the rule: when a request is admitted, and which slot of a table a client has. It is
+-- the only file that you have to read to know how fast a client may go. `Bound` proves what the
+-- rule comes to.
+
+pub mod Pace
+pub mod Bound
+
+pub from Pace use *

@@ -1,0 +1,93 @@
+-- What one more system call does to the masker's claim.
+
+from Prim.Native.Nat use ℕ
+from Rattle.mask.specs.Claim use Exits, HasRead, Masking, Reading
+from Rattle.mask.specs.Mask use masked
+from Rattle.std.specs.Lemmas.Io use append_nothing, count_is, read_transfers, writes_transfer
+from Rattle.std.specs.System.Io use
+    Exchange, Reads, StartsWith, Transfers, WritesOn, bytes_in, bytes_out, decode, is_counted
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Options use all
+from native.List use take
+from std.Bool use true
+from std.List use List, [], ◌++◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A call's answer
+
+-- A count that was returned as `Ok` is what the call answered.
+pub was_count : {E : Type 0} (as_error : ℕ → E) (answer : ℤ) (count : ℕ)
+    → decode {A = Result ℕ E} Ok (λ code. Err (as_error code)) answer ≡ Ok count
+    → answer ≡ pos count
+was_count _ (pos own) count is = let same : own ≡ count = cc only is in ap pos same
+was_count _ (negsuc _) _ is = absurd (cc only is)
+
+-- ---- Reading
+
+-- At first nothing has been read, and nothing else done.
+pub nothing_yet : HasRead [] []
+nothing_yet = record { nothing_else = refl; reads = refl; writes = refl }
+
+mod _ {size : ℕ} {before after : List Exchange} (text buffer : List ℕ)
+    (so_far : HasRead before text) (it : Reads 0 size before after)
+    (starts : StartsWith buffer it.call) where
+  -- A read adds the bytes that it got, which are the start of its buffer.
+  pub read_more : (count : ℕ) → it.call.result ≡ pos count → HasRead after (text ++ take count buffer)
+  read_more count answered =
+      subst (λ got. HasRead after (text ++ got))
+        (sym starts ∙ ap (λ size. take size buffer) (count_is it.call count answered))
+        (read_transfers so_far it)
+
+  -- A read that got nothing leaves the text as it was.
+  pub read_nothing : it.call.result ≡ pos 0 → HasRead after text
+  read_nothing answered = subst (HasRead after) (append_nothing text) (read_more 0 answered)
+
+-- A read is one more call of a program that is only reading.
+pub still_reading : {size : ℕ} {before after : List Exchange} (text : List ℕ)
+    → HasRead before text
+    → Reads 0 size before after
+    → Reading after
+still_reading text so_far it = (_, read_transfers so_far it)
+
+-- ---- Writing
+
+-- A program that has only read is masking, whatever the limit is.
+pub reading_masks : (most : ℕ) (calls : List Exchange) → Reading calls → Masking most calls
+reading_masks most _ (text, has_read) = (text, [], masked most text, has_read, refl)
+
+mod _ (most : ℕ) (text : List ℕ) {before after : List Exchange} (so_far : HasRead before text) where
+  -- Each write of the masked text keeps the claim.
+  pub writing_masks : {left : List ℕ} → WritesOn 1 (masked most text) before after left → Masking most after
+  writing_masks {left} writes =
+      let (sent, is_all, now) = writes_transfer so_far writes in
+      (text, sent, left, now, is_all)
+
+  -- Once nothing is left to write, all of the masked text is written.
+  pub wrote_all : WritesOn 1 (masked most text) before after [] → Transfers 0 1 after text (masked most text)
+  wrote_all writes =
+      let (sent, is_all, now) = writes_transfer so_far writes in
+      subst (Transfers 0 1 after text) (sym (append_nothing sent) ∙ is_all) now
+
+-- ---- The claim, with nothing left to guess
+
+-- Every call is a read of the input or a write of the output, and the bytes written so far are the
+-- start of the masked form of the bytes read so far.
+pub masking_plainly : (most : ℕ) (calls : List Exchange)
+    → Masking most calls
+    → (all (is_counted 0 1) calls ≡ true)
+      × (left : List ℕ)
+      × (bytes_out 1 calls ++ left ≡ masked most (bytes_in 0 calls))
+masking_plainly most calls (text, written, left, it, is_start) =
+    (it.nothing_else,
+      left,
+      subst (λ read. bytes_out 1 calls ++ left ≡ masked most read) (sym it.reads)
+        (subst (λ sent. sent ++ left ≡ masked most text) (sym it.writes) is_start))
+
+-- A run that ends with 0 has written all that it read, masked, and nothing more.
+pub exit_plainly : (most : ℕ) (calls : List Exchange)
+    → Exits most 0 calls
+    → bytes_out 1 calls ≡ masked most (bytes_in 0 calls)
+exit_plainly most calls (inl (_, text, it)) = it.writes ∙ ap (masked most) (sym it.reads)
+exit_plainly _ _ (inr wrong) = absurd (cc only wrong)

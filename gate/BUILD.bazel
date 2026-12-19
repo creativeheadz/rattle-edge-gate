@@ -1,0 +1,10 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# The run-once gate, with its proofs. The build fails unless every one checks.
+rattle_binary(
+    name = "gate",
+    deps = [
+        "//rule",
+        "@rattle//library/std",
+    ],
+)

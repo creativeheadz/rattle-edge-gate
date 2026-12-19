@@ -1,0 +1,298 @@
+//! An edge proxy: it listens, reads the head of each request, and passes on only those that the
+//! rule admits.
+//!
+//!     proxy [--pace EACH_MINUTE AT_ONCE] [--client HEADER] LISTEN UPSTREAM RULE...
+//!     proxy 127.0.0.1:8080 127.0.0.1:5000 'GET /health ' 'POST /api/v2/agent/'
+//!     proxy --pace 120 20 --client x-real-ip 127.0.0.1:8080 127.0.0.1:5000 'POST /api/'
+//!
+//! It serves one request for each connection, as nginx asks of an upstream by default. It passes on
+//! the head, with a header that tells the application to close when it has answered, then as many
+//! bytes of body as the head states, and then the whole answer. A request that it refuses gets
+//! `403`, and nothing of it reaches the application.
+//!
+//! With `--pace`, each client may send so many admitted requests each minute, and so many at once
+//! after a pause. One that comes too soon gets `429`. A client is the address that connects, or
+//! with `--client` the value of that header, which the proxy in front must set.
+//!
+//! This file is the part that talks to the network, and it is in the Rust dialect. Rattle proves it
+//! free of undefined behavior. What it lets through is decided by the `rule` crate, whose every
+//! function is proved against the rule. The join between the two is the type `Pass`: `forward` is the
+//! only code here that reaches the application, it has to be given a `Pass`, and only the rule
+//! can make one. How often it lets a client through is decided by the `limit` crate, which is
+//! proved against the pace. This file gives it the clock's reading and the client's address.
+
+#![dialect(Rust)]
+
+use rule::Pass;
+use std::env::{self, Args};
+use std::io::{self, Read, Write};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// It stops reading a head once it has this many bytes. A longer one is refused.
+const LIMIT: usize = 8192;
+
+/// How many connections it serves at once. One more is closed with no answer.
+const MOST_OPEN: usize = 256;
+
+/// How long a client may take to send its head, and the application to take a connection.
+const PATIENCE: Duration = Duration::from_secs(15);
+
+/// How long either side may be silent while a body or an answer is on its way.
+const LONG_PATIENCE: Duration = Duration::from_secs(600);
+
+const REFUSED: &[u8] = b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+const UNREACHED: &[u8] = b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+const TOO_SOON: &[u8] = b"HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\nContent-Length: 0\r\nRetry-After: ";
+const USAGE: &[u8] = b"usage: proxy [--pace EACH_MINUTE AT_ONCE] [--client HEADER] LISTEN UPSTREAM RULE...\n  such as: proxy 127.0.0.1:8080 127.0.0.1:5000 'GET /health ' 'POST /api/'\n       or: proxy --pace 120 20 --client x-real-ip 127.0.0.1:8080 127.0.0.1:5000 'POST /api/'\n  EACH_MINUTE is from 1 to 60000, and AT_ONCE from 1 to 1000000. HEADER is in small letters.\n";
+
+static OPEN: AtomicUsize = AtomicUsize::new(0);
+
+/// How many arguments come before the first rule.
+static BEFORE_RULES: AtomicUsize = AtomicUsize::new(3);
+
+/// The time that is due for each client's next request. Only `limit::admit` reads or changes it.
+static DUE: Mutex<[u64; limit::SLOTS]> = Mutex::new([0; limit::SLOTS]);
+
+/// What the arguments before the rules say.
+#[derive(Clone, Copy)]
+struct Settings {
+    upstream: SocketAddr,
+    /// When the proxy started. The pace's times are milliseconds since then.
+    started: Instant,
+    /// The milliseconds between one client's requests, or 0 for no pace at all.
+    interval: u64,
+    /// How far ahead a client's next request may come to be due: `AT_ONCE` intervals.
+    ahead: u64,
+    /// The header that names the client, if the address that connects doesn't.
+    client: Option<&'static [u8]>,
+}
+
+/// The rules: the arguments after the settings.
+fn rules() -> Args {
+    let mut arguments = env::args();
+    let mut skipped = 0;
+    while skipped < BEFORE_RULES.load(Ordering::SeqCst) {
+        arguments.next_bytes();
+        skipped += 1;
+    }
+    arguments
+}
+
+/// An argument as a number from `least` to `most`.
+fn number(argument: Option<&[u8]>, least: u64, most: u64) -> Option<u64> {
+    let text = std::str::from_utf8(argument?).ok()?;
+    let value: u64 = text.parse().ok()?;
+    if least <= value && value <= most { Some(value) } else { None }
+}
+
+/// An argument as a header's name in small letters.
+fn header_name(argument: Option<&'static [u8]>) -> Option<&'static [u8]> {
+    let name = argument?;
+    let fine = !name.is_empty()
+        && name.iter().all(|&byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_');
+    if fine { Some(name) } else { None }
+}
+
+/// An argument as an address with a port, such as `127.0.0.1:8080`.
+fn address(argument: Option<&[u8]>) -> Option<SocketAddr> {
+    let text = std::str::from_utf8(argument?).ok()?;
+    text.parse().ok()
+}
+
+/// Reads until the head is whole, the client stops sending, or there are `LIMIT` bytes.
+fn read_head(client: &mut TcpStream) -> io::Result<Vec<u8>> {
+    let mut text = Vec::new();
+    let mut buffer = [0u8; 2048];
+    while text.len() < LIMIT && !rule::is_complete(text.as_slice()) {
+        let count = client.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        text.extend_from_slice(&buffer[..count]);
+    }
+    Ok(text)
+}
+
+/// Copies bytes from one side to the other until the sender stops.
+fn copy_all(from: &mut TcpStream, to: &mut TcpStream) -> io::Result<()> {
+    let mut buffer = [0u8; 16384];
+    loop {
+        let count = from.read(&mut buffer)?;
+        if count == 0 {
+            return Ok(());
+        }
+        to.write_all(&buffer[..count])?;
+    }
+}
+
+/// Copies at most `left` bytes, and gives how many of those never came. What the sender sends past
+/// them is read and thrown away.
+fn copy_some(from: &mut TcpStream, to: &mut TcpStream, mut left: usize) -> io::Result<usize> {
+    let mut buffer = [0u8; 16384];
+    while left > 0 {
+        let count = from.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        let part = if count < left { count } else { left };
+        to.write_all(&buffer[..part])?;
+        left -= part;
+    }
+    Ok(left)
+}
+
+/// Passes one request on, and the answer back. This is the only code that reaches the
+/// application, and it can't be called without a `Pass`.
+fn forward(mut client: TcpStream, upstream: SocketAddr, pass: Pass<'_>) -> io::Result<()> {
+    let mut server = match TcpStream::connect_timeout(&upstream, PATIENCE) {
+        Ok(server) => server,
+        Err(_) => return client.write_all(UNREACHED),
+    };
+    server.set_read_timeout(Some(LONG_PATIENCE))?;
+    server.set_write_timeout(Some(LONG_PATIENCE))?;
+    client.set_read_timeout(Some(LONG_PATIENCE))?;
+    client.set_write_timeout(Some(LONG_PATIENCE))?;
+
+    server.write_all(rule::outgoing(pass.head()).as_slice())?;
+
+    // The body is what came with the head and then what is still to come, up to the length that
+    // the head states and not a byte more.
+    let length = pass.body_length();
+    let early = pass.rest();
+    let taken = if early.len() < length { early.len() } else { length };
+    server.write_all(&early[..taken])?;
+    let sent = copy_some(&mut client, &mut server, length - taken);
+    if !matches!(sent, Ok(0)) {
+        // The body stopped short. Say so, or the application would wait for the rest of it.
+        let _ = server.shutdown(Shutdown::Write);
+    }
+
+    // Whatever became of the body, the client gets what the application says.
+    let answered = copy_all(&mut server, &mut client);
+    match sent {
+        Ok(_) => answered,
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether the client with this key may send a request now. It may if there is no pace. It may
+/// not if the clock can't be read.
+fn in_pace(settings: &Settings, key: &[u8]) -> bool {
+    if settings.interval == 0 {
+        return true;
+    }
+    let Ok(now) = Instant::try_now() else {
+        return false;
+    };
+    let since = now.duration_since(settings.started).as_millis();
+    let now = if since > u64::MAX as u128 { u64::MAX } else { since as u64 };
+    let Ok(mut due) = DUE.lock() else {
+        return false;
+    };
+    limit::admit(&mut due, settings.interval, settings.ahead, key, now)
+}
+
+/// Tells a client that it has come too soon, and how many seconds one interval is.
+fn turn_away(client: &mut TcpStream, settings: &Settings) -> io::Result<()> {
+    let seconds = (settings.interval + 999) / 1000;
+    let mut answer = Vec::new();
+    answer.extend_from_slice(TOO_SOON);
+    answer.extend_from_slice(seconds.to_string().as_bytes());
+    answer.extend_from_slice(b"\r\n\r\n");
+    client.write_all(answer.as_slice())
+}
+
+/// Serves one connection: one request, and one answer.
+///
+/// Only a request that the rule admits counts against its client's pace. So what the pace bounds is
+/// what reaches the application.
+fn serve(mut client: TcpStream, peer: SocketAddr, settings: Settings) -> io::Result<()> {
+    client.set_read_timeout(Some(PATIENCE))?;
+    client.set_write_timeout(Some(PATIENCE))?;
+    let text = read_head(&mut client)?;
+    let Some(pass) = rule::pass(rules(), text.as_slice()) else {
+        return client.write_all(REFUSED);
+    };
+    let may_send = match (settings.client, peer.ip()) {
+        (Some(name), _) => in_pace(&settings, pass.header(name)),
+        (None, IpAddr::V4(address)) => in_pace(&settings, &address.octets()),
+        // One network has every address that starts with the same eight bytes.
+        (None, IpAddr::V6(address)) => in_pace(&settings, &address.octets()[..8]),
+    };
+    if !may_send {
+        return turn_away(&mut client, &settings);
+    }
+    forward(client, settings.upstream, pass)
+}
+
+/// Reads the arguments before the rules, and notes how many they are. It gives the address to
+/// listen at and the settings, or nothing if the arguments aren't as the usage says.
+fn settings() -> Option<(SocketAddr, Settings)> {
+    let mut arguments = env::args();
+    arguments.next_bytes();
+    let mut before = 1;
+    let mut interval = 0;
+    let mut ahead = 0;
+    let mut client = None;
+    let mut argument = arguments.next_bytes();
+    loop {
+        if argument == Some(b"--pace".as_slice()) {
+            let each_minute = number(arguments.next_bytes(), 1, 60_000)?;
+            let at_once = number(arguments.next_bytes(), 1, 1_000_000)?;
+            interval = 60_000 / each_minute;
+            ahead = at_once * interval;
+            before += 3;
+        } else if argument == Some(b"--client".as_slice()) {
+            client = Some(header_name(arguments.next_bytes())?);
+            before += 2;
+        } else {
+            break;
+        }
+        argument = arguments.next_bytes();
+    }
+    let listen = address(argument)?;
+    let upstream = address(arguments.next_bytes())?;
+    let started = Instant::try_now().ok()?;
+    BEFORE_RULES.store(before + 2, Ordering::SeqCst);
+    Some((listen, Settings { upstream, started, interval, ahead, client }))
+}
+
+fn main() -> u8 {
+    let Some((listen, settings)) = settings() else {
+        let _ = io::stderr().write_all(USAGE);
+        return 2;
+    };
+    let listener = match TcpListener::bind(listen) {
+        Ok(listener) => listener,
+        Err(_) => {
+            let _ = io::stderr().write_all(b"proxy: can't listen at that address\n");
+            return 1;
+        }
+    };
+
+    loop {
+        let (client, peer) = match listener.accept() {
+            Ok(accepted) => accepted,
+            Err(_) => {
+                // Out of descriptors, most likely. Give the open connections time to end.
+                thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+        };
+        if OPEN.fetch_add(1, Ordering::SeqCst) >= MOST_OPEN {
+            OPEN.fetch_sub(1, Ordering::SeqCst);
+            continue;
+        }
+        let started = thread::Builder::new().spawn(move || {
+            let _ = serve(client, peer, settings);
+            OPEN.fetch_sub(1, Ordering::SeqCst);
+        });
+        if started.is_err() {
+            OPEN.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}

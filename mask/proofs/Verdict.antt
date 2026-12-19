@@ -1,0 +1,26 @@
+-- The masker's theorem in one line: nothing long can be read in what it writes.
+--
+-- This ties what `main` promises of the program's system calls to what `Hidden.antt` proves of
+-- masking. It holds after every call of every run, so of all that the program ever writes.
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.mask.crate.proofs.Calls use masking_plainly
+from Rattle.mask.crate.proofs.Hidden use Has, every, hidden_so_far, is_star, no_gap
+from Rattle.mask.specs.Claim use Masking
+from Rattle.std.specs.System.Io use Exchange, bytes_in, bytes_out
+from native.List use length
+from std.Bool use true
+from std.List use List
+from std.Path use ◌≡◌
+
+-- Take any string that has no gap in it and is longer than the limit. If it can be read anywhere in
+-- what the program has written to its output, it is nothing but stars.
+pub never_shown : (most : ℕ) (calls : List Exchange) (secret : List ℕ)
+    → Masking most calls
+    → every no_gap secret ≡ true
+    → most < length secret
+    → Has secret (bytes_out 1 calls)
+    → every is_star secret ≡ true
+never_shown most calls secret masking free long found =
+    let (_, left, is_start) = masking_plainly most calls masking in
+    hidden_so_far most (bytes_in 0 calls) (bytes_out 1 calls) left secret is_start free long found

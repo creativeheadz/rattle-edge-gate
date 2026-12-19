@@ -1,0 +1,49 @@
+-- Series of requests, and how many of each the pace admits. `refl` proves each one by running the
+-- rule. In all of them a request is due each second, and five may come at once.
+
+from Prim.Native.Nat use ℕ
+from Rattle.limit.specs.Pace use admitted, arrive
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+
+abbrev interval : ℕ
+interval = 1000
+
+abbrev ahead : ℕ
+ahead = 5000
+
+-- Eight at once, from a client that is new: five get through.
+pub a_burst : admitted interval ahead 0 [ 0, 0, 0, 0, 0, 0, 0, 0 ] ≡ 5
+a_burst = refl
+
+-- One each second for ten seconds: all ten.
+pub steady : admitted interval ahead 0 [ 0, 1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000 ] ≡ 10
+steady = refl
+
+-- Twenty in one second, a twentieth of a second apart: the five of the burst, and one more for the
+-- second that went by.
+pub a_flood : admitted interval ahead 0
+    [ 0, 50, 100, 150, 200, 250, 300, 350, 400, 450, 500, 550, 600, 650, 700, 750, 800, 850, 900, 950,
+      1000 ]
+    ≡ 6
+a_flood = refl
+
+-- A burst, then a wait of three seconds, then another burst: three more.
+pub a_wait : admitted interval ahead 0 [ 0, 0, 0, 0, 0, 0, 3000, 3000, 3000, 3000, 3000 ] ≡ 8
+a_wait = refl
+
+-- A request that is admitted, and when the next is due.
+pub first : arrive interval ahead 0 7000 ≡ some 8000
+first = refl
+
+-- The fifth at once: four more are already due, so this is the last that fits.
+pub fifth : arrive interval ahead 11000 7000 ≡ some 12000
+fifth = refl
+
+pub sixth : arrive interval ahead 12000 7000 ≡ none
+sixth = refl
+
+-- A clock that reads past the limit is refused.
+pub too_late : arrive interval ahead 0 2305843009213693953 ≡ none
+too_late = refl

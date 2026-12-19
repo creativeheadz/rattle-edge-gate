@@ -1,0 +1,14 @@
+-- What the crate promises, for its contracts to cite.
+--
+-- `Request` is the rule: which request lines are admitted, and the answer to each. It is the only
+-- file that you have to read to know what gets through. `Shape` says the same as a list of facts.
+-- `Head` is what a proxy needs of the lines after the first, to pass a request on whole.
+-- `Lemmas` has the theorems about these, which other crates' proofs may cite.
+
+pub mod Request
+pub mod Shape
+pub mod Head
+pub mod Lemmas
+
+pub from Request use *
+pub from Head use *

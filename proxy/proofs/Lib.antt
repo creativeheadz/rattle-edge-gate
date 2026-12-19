@@ -1,0 +1,4 @@
+-- The proxy's own code is in the Rust dialect, where an index or a sum is checked as it runs. So
+-- its goals are about safety alone, and a tactic answers them.
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic

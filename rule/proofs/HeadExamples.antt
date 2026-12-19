@@ -1,0 +1,171 @@
+-- Whole heads, and what `screen` makes of each: where the head ends and how long its body is, or
+-- nothing if it may not be passed on. `refl` proves each one by running the rule.
+--
+-- tools/examples.py writes this file. Edit its table, and run it again.
+
+from Prim.Native.Nat use ℕ
+from Rattle.rule.crate.proofs.Examples use rules
+from Rattle.rule.specs.Head use screen
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+
+-- No body: the head ends after its empty line.
+-- `GET /health HTTP/1.1\r\nHost: edge\r\n\r\n`
+abbrev plain-head : List ℕ
+plain-head = [ 71, 69, 84, 32, 47, 104, 101, 97, 108, 116, 104, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10,
+    72, 111, 115, 116, 58, 32, 101, 100, 103, 101, 13, 10, 13, 10 ]
+
+pub plain : screen rules plain-head ≡ some (36, 0)
+plain = refl
+
+-- A stated length. What follows the empty line isn't looked at.
+-- `POST /api/v2/agent/checkin HTTP/1.1\r\nHost: edge\r\nContent-Length: 5\r\n\r\nhello`
+abbrev with_body-head : List ℕ
+with_body-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 99, 104,
+    101, 99, 107, 105, 110, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 72, 111, 115, 116, 58,
+    32, 101, 100, 103, 101, 13, 10, 67, 111, 110, 116, 101, 110, 116, 45, 76, 101, 110, 103,
+    116, 104, 58, 32, 53, 13, 10, 13, 10, 104, 101, 108, 108, 111 ]
+
+pub with_body : screen rules with_body-head ≡ some (70, 5)
+with_body = refl
+
+-- A request line and an empty line.
+-- `GET /health HTTP/1.0\r\n\r\n`
+abbrev no_headers-head : List ℕ
+no_headers-head = [ 71, 69, 84, 32, 47, 104, 101, 97, 108, 116, 104, 32, 72, 84, 84, 80, 47, 49, 46, 48, 13, 10,
+    13, 10 ]
+
+pub no_headers : screen rules no_headers-head ≡ some (24, 0)
+no_headers = refl
+
+-- A header's name in any case.
+-- `POST /api/v2/agent/x HTTP/1.1\r\ncontent-LENGTH:12\r\n\r\n`
+abbrev any_case-head : List ℕ
+any_case-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 120, 32,
+    72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 99, 111, 110, 116, 101, 110, 116, 45, 76, 69, 78,
+    71, 84, 72, 58, 49, 50, 13, 10, 13, 10 ]
+
+pub any_case : screen rules any_case-head ≡ some (52, 12)
+any_case = refl
+
+-- A first line that the rule refuses.
+-- `GET /admin HTTP/1.1\r\nHost: edge\r\n\r\n`
+abbrev refused_line-head : List ℕ
+refused_line-head = [ 71, 69, 84, 32, 47, 97, 100, 109, 105, 110, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 72,
+    111, 115, 116, 58, 32, 101, 100, 103, 101, 13, 10, 13, 10 ]
+
+pub refused_line : screen rules refused_line-head ≡ none
+refused_line = refl
+
+-- A body in chunks, which would have to be counted another way.
+-- `POST /api/v2/agent/x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n`
+abbrev chunked-head : List ℕ
+chunked-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 120, 32,
+    72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 84, 114, 97, 110, 115, 102, 101, 114, 45, 69, 110,
+    99, 111, 100, 105, 110, 103, 58, 32, 99, 104, 117, 110, 107, 101, 100, 13, 10, 13, 10 ]
+
+pub chunked : screen rules chunked-head ≡ none
+chunked = refl
+
+-- The same, in other letters.
+-- `POST /api/v2/agent/x HTTP/1.1\r\ntransfer-ENCODING: chunked\r\n\r\n`
+abbrev chunked_any_case-head : List ℕ
+chunked_any_case-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 120, 32,
+    72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 116, 114, 97, 110, 115, 102, 101, 114, 45, 69, 78,
+    67, 79, 68, 73, 78, 71, 58, 32, 99, 104, 117, 110, 107, 101, 100, 13, 10, 13, 10 ]
+
+pub chunked_any_case : screen rules chunked_any_case-head ≡ none
+chunked_any_case = refl
+
+-- Two lengths, even the same one twice.
+-- `POST /api/v2/agent/x HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\n`
+abbrev two_lengths-head : List ℕ
+two_lengths-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 120, 32,
+    72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 67, 111, 110, 116, 101, 110, 116, 45, 76, 101,
+    110, 103, 116, 104, 58, 32, 53, 13, 10, 67, 111, 110, 116, 101, 110, 116, 45, 76, 101,
+    110, 103, 116, 104, 58, 32, 53, 13, 10, 13, 10 ]
+
+pub two_lengths : screen rules two_lengths-head ≡ none
+two_lengths = refl
+
+-- A length with a sign.
+-- `POST /api/v2/agent/x HTTP/1.1\r\nContent-Length: +5\r\n\r\n`
+abbrev signed_length-head : List ℕ
+signed_length-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 120, 32,
+    72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 67, 111, 110, 116, 101, 110, 116, 45, 76, 101,
+    110, 103, 116, 104, 58, 32, 43, 53, 13, 10, 13, 10 ]
+
+pub signed_length : screen rules signed_length-head ≡ none
+signed_length = refl
+
+-- A length past the limit.
+-- `POST /api/v2/agent/x HTTP/1.1\r\nContent-Length: 999999999999999999999\r\n\r\n`
+abbrev huge_length-head : List ℕ
+huge_length-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 120, 32,
+    72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 67, 111, 110, 116, 101, 110, 116, 45, 76, 101,
+    110, 103, 116, 104, 58, 32, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57,
+    57, 57, 57, 57, 57, 57, 13, 10, 13, 10 ]
+
+pub huge_length : screen rules huge_length-head ≡ none
+huge_length = refl
+
+-- A line that starts with a space, which old proxies join to the line before.
+-- `POST /api/v2/agent/x HTTP/1.1\r\nHost: edge\r\n Transfer-Encoding: chunked\r\n\r\n`
+abbrev folded-head : List ℕ
+folded-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 120, 32,
+    72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 72, 111, 115, 116, 58, 32, 101, 100, 103, 101, 13,
+    10, 32, 84, 114, 97, 110, 115, 102, 101, 114, 45, 69, 110, 99, 111, 100, 105, 110, 103,
+    58, 32, 99, 104, 117, 110, 107, 101, 100, 13, 10, 13, 10 ]
+
+pub folded : screen rules folded-head ≡ none
+folded = refl
+
+-- A space between a name and its colon.
+-- `POST /api/v2/agent/x HTTP/1.1\r\nTransfer-Encoding : chunked\r\n\r\n`
+abbrev space_before_colon-head : List ℕ
+space_before_colon-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 120, 32,
+    72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 84, 114, 97, 110, 115, 102, 101, 114, 45, 69, 110,
+    99, 111, 100, 105, 110, 103, 32, 58, 32, 99, 104, 117, 110, 107, 101, 100, 13, 10, 13, 10 ]
+
+pub space_before_colon : screen rules space_before_colon-head ≡ none
+space_before_colon = refl
+
+-- A header that ends with no carriage return.
+-- `POST /api/v2/agent/x HTTP/1.1\r\nHost: edge\n\r\n`
+abbrev bare_feed-head : List ℕ
+bare_feed-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 120, 32,
+    72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 72, 111, 115, 116, 58, 32, 101, 100, 103, 101, 10,
+    13, 10 ]
+
+pub bare_feed : screen rules bare_feed-head ≡ none
+bare_feed = refl
+
+-- A carriage return inside a value.
+-- `POST /api/v2/agent/x HTTP/1.1\r\nHost: ed\rge\r\n\r\n`
+abbrev stray_return-head : List ℕ
+stray_return-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 120, 32,
+    72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 72, 111, 115, 116, 58, 32, 101, 100, 13, 103, 101,
+    13, 10, 13, 10 ]
+
+pub stray_return : screen rules stray_return-head ≡ none
+stray_return = refl
+
+-- A zero byte inside a value.
+-- `POST /api/v2/agent/x HTTP/1.1\r\nHost: ed\x00ge\r\n\r\n`
+abbrev zero_in_value-head : List ℕ
+zero_in_value-head = [ 80, 79, 83, 84, 32, 47, 97, 112, 105, 47, 118, 50, 47, 97, 103, 101, 110, 116, 47, 120, 32,
+    72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 72, 111, 115, 116, 58, 32, 101, 100, 0, 103, 101,
+    13, 10, 13, 10 ]
+
+pub zero_in_value : screen rules zero_in_value-head ≡ none
+zero_in_value = refl
+
+-- A head with no empty line yet.
+-- `GET /health HTTP/1.1\r\nHost: edge\r\n`
+abbrev unfinished_head-head : List ℕ
+unfinished_head-head = [ 71, 69, 84, 32, 47, 104, 101, 97, 108, 116, 104, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10,
+    72, 111, 115, 116, 58, 32, 101, 100, 103, 101, 13, 10 ]
+
+pub unfinished_head : screen rules unfinished_head-head ≡ none
+unfinished_head = refl

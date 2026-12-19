@@ -1,0 +1,86 @@
+-- How fast one client may send requests. This file is the whole rule, and it depends on nothing of
+-- Rattle's.
+--
+-- A client has one number: the time when its next request is due. Times are in milliseconds. A
+-- request is admitted if the one after it would then be due no more than `ahead` from now. The next
+-- is then due one `interval` after this request, or after the time that was due if that is later.
+-- A request that is refused changes nothing.
+--
+-- So a client that has sent nothing for a while may send `ahead / interval` requests at once, and
+-- after that one for each interval. `Bound.antt` proves what this comes to.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌
+from native.Bool use leb
+from native.List use get_or, set
+from std.Bool use Bool, cond, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+-- ---- One client
+
+-- No time, interval or allowance is more than this, which is 2 to the power 61. It keeps the sums
+-- below from overflowing. A request at a later time is refused.
+abbrev pub most : ℕ
+most = 2_305_843_009_213_693_952
+
+-- The later of two times.
+abbrev pub later : (a b : ℕ) → ℕ
+later a b = cond (leb a b) b a
+
+-- Whether a request at `now` is admitted.
+abbrev pub admits : (interval ahead due now : ℕ) → Bool
+admits interval ahead due now =
+    leb now most && leb interval most && leb ahead most
+    && leb (later due now + interval) (now + ahead)
+
+-- When the next request is due after one that is admitted, and nothing for one that is refused.
+abbrev pub arrive : (interval ahead due now : ℕ) → Option ℕ
+arrive interval ahead due now =
+    cond (admits interval ahead due now) (some (later due now + interval)) none
+
+-- How many of these requests are admitted, one after another.
+abbrev pub admitted : (interval ahead due : ℕ) → (times : List ℕ) → ℕ
+admitted _ _ _ [] = 0
+admitted interval ahead due (now ∷ rest) =
+    cond (admits interval ahead due now)
+      (1 + admitted interval ahead (later due now + interval) rest)
+      (admitted interval ahead due rest)
+
+-- ---- Many clients
+--
+-- A proxy keeps one such number for each slot of a table, and works a client's slot out from its
+-- address. Two clients with the same slot share one allowance. So each still gets no more than
+-- this file says, and may get less.
+
+-- How many slots there are.
+abbrev pub slots : ℕ
+slots = 65_521
+
+-- A slot from the bytes of a key, on top of the slot so far.
+abbrev pub slot_from : (so_far : ℕ) → List ℕ → ℕ
+slot_from so_far [] = so_far
+slot_from so_far (byte ∷ rest) = slot_from ((so_far * 257 + byte) % slots) rest
+
+abbrev pub slot_of : (key : List ℕ) → ℕ
+slot_of key = slot_from 0 key
+
+-- ---- A table
+--
+-- A table has the time that is due for each slot. A new one has nothing due, so its every time
+-- is 0.
+
+-- The time that is due for a slot.
+abbrev pub due_at : (slot : ℕ) (table : List ℕ) → ℕ
+due_at slot table = get_or table slot 0
+
+-- Whether a request at `now` from the client with this key is admitted.
+abbrev pub lets_in : (interval ahead : ℕ) (key : List ℕ) (now : ℕ) (table : List ℕ) → Bool
+lets_in interval ahead key now table = admits interval ahead (due_at (slot_of key) table) now
+
+-- The table after that request. If it was admitted, its slot's time has moved on. No other
+-- slot's time changes.
+abbrev pub after : (interval ahead : ℕ) (key : List ℕ) (now : ℕ) (table : List ℕ) → List ℕ
+after interval ahead key now table =
+    cond (lets_in interval ahead key now table)
+      (set table (slot_of key) (later (due_at (slot_of key) table) now + interval))
+      table

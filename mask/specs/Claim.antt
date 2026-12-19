@@ -1,0 +1,32 @@
+-- What the program's system calls are. `main`'s contract cites these.
+
+from Prim.Native.Nat use ℕ
+from Rattle.mask.specs.Mask use limit_of, masked
+pub from Rattle.std.specs.System.Io use Own, all_calls
+from Rattle.std.specs.System.Io use Exchange, Transfers
+from std.List use List, [], ◌++◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- The calls so far have read just this text from the input, and done nothing else.
+abbrev pub HasRead : List Exchange → (text : List ℕ) → Type 0
+HasRead calls text = Transfers 0 1 calls text []
+
+abbrev pub Reading : List Exchange → Type 0
+Reading calls = (text : List ℕ) × HasRead calls text
+
+-- The calls so far have read a text from the input and written to the output, and done nothing
+-- else. What they wrote is the start of that text, masked.
+--
+-- This holds after every call. So a word is never written before it has been read to its end,
+-- since a longer word would then have to be taken back.
+abbrev pub Masking : (most : ℕ) → List Exchange → Type 0
+Masking most calls =
+    (text written left : List ℕ)
+    × Transfers 0 1 calls text written
+    × (written ++ left ≡ masked most text)
+
+-- It ends with 0 only once it has written all of what it read, masked.
+abbrev pub Exits : (most : ℕ) (status : ℕ) → List Exchange → Type 0
+Exits most status calls =
+    ((status ≡ 0) × (text : List ℕ) × Transfers 0 1 calls text (masked most text)) ⊎ (status ≡ 1)

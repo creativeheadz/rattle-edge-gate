@@ -1,0 +1,98 @@
+-- What one more system call does to the gate's claim.
+
+from Prim.Native.Nat use ℕ
+from Rattle.gate.specs.Claim use Exits, Gating, HasRead, Reading
+from Rattle.rule.specs.Request use reply
+from Rattle.std.specs.Lemmas.Io use append_nothing, count_is, read_transfers, writes_transfer
+from Rattle.std.specs.System.Io use
+    Exchange, Reads, StartsWith, Transfers, WritesOn, bytes_in, bytes_out, decode, is_counted
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Options use all
+from native.List use take
+from std.Bool use true
+from std.List use List, [], ◌++◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A call's answer
+
+-- A count that was returned as `Ok` is what the call answered.
+pub was_count : {E : Type 0} (as_error : ℕ → E) (answer : ℤ) (count : ℕ)
+    → decode {A = Result ℕ E} Ok (λ code. Err (as_error code)) answer ≡ Ok count
+    → answer ≡ pos count
+was_count _ (pos own) count is = let same : own ≡ count = cc only is in ap pos same
+was_count _ (negsuc _) _ is = absurd (cc only is)
+
+-- ---- Reading
+
+-- At first nothing has been read, and nothing else done.
+pub nothing_yet : HasRead [] []
+nothing_yet = record { nothing_else = refl; reads = refl; writes = refl }
+
+mod _ {size : ℕ} {before after : List Exchange} (head buffer : List ℕ)
+    (so_far : HasRead before head) (it : Reads 0 size before after)
+    (starts : StartsWith buffer it.call) where
+  -- A read adds the bytes that it got, which are the start of its buffer.
+  pub read_more : (count : ℕ) → it.call.result ≡ pos count → HasRead after (head ++ take count buffer)
+  read_more count answered =
+      subst (λ got. HasRead after (head ++ got))
+        (sym starts ∙ ap (λ size. take size buffer) (count_is it.call count answered))
+        (read_transfers so_far it)
+
+  -- A read that got nothing leaves the head as it was.
+  pub read_nothing : it.call.result ≡ pos 0 → HasRead after head
+  read_nothing answered = subst (HasRead after) (append_nothing head) (read_more 0 answered)
+
+-- A read is one more call of a program that is only reading.
+pub still_reading : {size : ℕ} {before after : List Exchange} (head : List ℕ)
+    → HasRead before head
+    → Reads 0 size before after
+    → Reading after
+still_reading head so_far it = (_, read_transfers so_far it)
+
+-- ---- Answering
+
+-- A program that has only read is gating, whatever the rules are.
+pub reading_gates : (rules : List (List ℕ)) (calls : List Exchange) → Reading calls → Gating rules calls
+reading_gates rules _ (head, has_read) = (head, [], reply rules head, has_read, refl)
+
+mod _ (rules : List (List ℕ)) (head : List ℕ) {before after : List Exchange}
+    (so_far : HasRead before head) where
+  -- Each write of the answer keeps the claim.
+  pub writing_gates : {left : List ℕ} → WritesOn 1 (reply rules head) before after left → Gating rules after
+  writing_gates {left} writes =
+      let (sent, is_all, now) = writes_transfer so_far writes in
+      (head, sent, left, now, is_all)
+
+  -- Once nothing is left to write, all of the answer is written.
+  pub wrote_all : WritesOn 1 (reply rules head) before after [] → Transfers 0 1 after head (reply rules head)
+  wrote_all writes =
+      let (sent, is_all, now) = writes_transfer so_far writes in
+      subst (Transfers 0 1 after head) (sym (append_nothing sent) ∙ is_all) now
+
+-- ---- The claim, with nothing left to guess
+--
+-- `Gating` speaks of some head and some written bytes. They can only be what the calls read from
+-- descriptor 0 and wrote to descriptor 1, so the claim is about those.
+
+-- Every call is a read of the input or a write of the output, and the bytes written so far are the
+-- start of the answer to the bytes read so far.
+pub gating_plainly : (rules : List (List ℕ)) (calls : List Exchange)
+    → Gating rules calls
+    → (all (is_counted 0 1) calls ≡ true)
+      × (left : List ℕ)
+      × (bytes_out 1 calls ++ left ≡ reply rules (bytes_in 0 calls))
+gating_plainly rules calls (head, written, left, it, is_start) =
+    (it.nothing_else,
+      left,
+      subst (λ read. bytes_out 1 calls ++ left ≡ reply rules read) (sym it.reads)
+        (subst (λ sent. sent ++ left ≡ reply rules head) (sym it.writes) is_start))
+
+-- A run that ends with 0 has written the whole answer to all that it read, and nothing more.
+pub exit_plainly : (rules : List (List ℕ)) (calls : List Exchange)
+    → Exits rules 0 calls
+    → bytes_out 1 calls ≡ reply rules (bytes_in 0 calls)
+exit_plainly rules calls (inl (_, head, it)) =
+    it.writes ∙ ap (reply rules) (sym it.reads)
+exit_plainly _ _ (inr wrong) = absurd (cc only wrong)

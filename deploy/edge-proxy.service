@@ -1,0 +1,40 @@
+# The proxy as a service. It listens on one address, and passes what it admits on to another.
+#
+# Install as /etc/systemd/system/edge-proxy.service, then: systemctl enable --now edge-proxy
+# The rules are the arguments after the two addresses: each is the start of a request line that is
+# let through. A rule that ends in a space names a whole path.
+#
+# `--pace 120 20` lets each client have 120 admitted requests a minute, and 20 at once after a
+# pause. `--client x-real-ip` says that the client is the value of that header, which nginx sets
+# (deploy/nginx-edge-proxy.conf). Without it the client is the address that connects, which behind
+# nginx is always nginx. Leave both out for no pace.
+
+[Unit]
+Description=Edge proxy: passes on only the requests that its rule admits
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/edge-proxy --pace 120 20 --client x-real-ip 127.0.0.1:8080 127.0.0.1:5000 "GET /health " "POST /api/v2/agent/"
+Restart=on-failure
+RestartSec=1
+
+# The program needs the network and nothing else. There is no SystemCallFilter, since what is
+# proved of it assumes that the runtime's own calls, as for memory and threads, aren't refused.
+DynamicUser=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+LockPersonality=yes
+MemoryMax=512M
+TasksMax=512
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

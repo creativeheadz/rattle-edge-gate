@@ -1,0 +1,7 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# The masker, with its proofs. The build fails unless every one checks.
+rattle_binary(
+    name = "mask",
+    deps = ["@rattle//library/std"],
+)

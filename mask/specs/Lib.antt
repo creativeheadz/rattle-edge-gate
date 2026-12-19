@@ -1,0 +1,10 @@
+-- What the masker promises, for its contracts to cite.
+--
+-- `Mask` is what it does to a text, and is the only file that you have to read to know what it
+-- hides. `Claim` says what the running program does.
+
+pub mod Mask
+pub mod Claim
+
+pub from Mask use *
+pub from Claim use *

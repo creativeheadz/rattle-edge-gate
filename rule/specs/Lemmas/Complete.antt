@@ -1,0 +1,353 @@
+-- The rule admits every head that is as `Admitted` says.
+--
+-- With `Sound.antt`, this makes `Admitted` say exactly what the rule does. So the rule isn't stricter
+-- than it reads, and it isn't empty.
+
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌<◌
+from Rattle.rule.specs.Lemmas.Codes use decode_pieces
+from Rattle.rule.specs.Lemmas.Texts use all_two, both, each_of_every, either, is_same, plain_is_no_percent
+from Rattle.rule.specs.Request use
+    admits, after, any_prefix, before, clean, decode, doubles, every, hex, http_1_0, http_1_1,
+    index_of, is_hex, is_method, is_path, is_path_byte, is_prefix, is_upper, is_version, is_visible,
+    may_be_coded, method_of, path_of, query_of, since, target_of, utf8, version_of, well_formed
+from Rattle.rule.specs.Shape use
+    Admitted, Each, Has, In, Piece, Right, code, line_of, plain, said, written
+from native.Bool use eqb, ltb, ltb-eq-true_iff
+from native.List use drop, drop-length, drop_left, length, length-append, take, take-length, take_left
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Tests
+
+one_of_two : (a b : Bool) → (a ≡ true) ⊎ (b ≡ true) → a || b ≡ true
+one_of_two true _ _ = refl
+one_of_two false _ (inl wrong) = absurd (cc only wrong)
+one_of_two false _ (inr second) = second
+
+same_byte : (byte : ℕ) → eqb byte byte ≡ true
+same_byte byte = grind
+
+-- A byte that passes a test isn't one that fails it.
+differs : (test : ℕ → Bool) (mark byte : ℕ) → test mark ≡ false → test byte ≡ true → eqb byte mark ≡ false
+differs test mark byte fails passes = go (eqb byte mark) refl
+  where
+    go : (answer : Bool) → eqb byte mark ≡ answer → answer ≡ false
+    go false _ = refl
+    go true is = absurd (cc only (ap test (is_same byte mark is), fails, passes))
+
+-- ---- Each byte
+
+each_append : (test : ℕ → Bool) (a b : List ℕ) → Each test a → Each test b → Each test (a ++ b)
+each_append _ [] _ _ second = second
+each_append test (_ ∷ a) b (first, others) second = (first, each_append test a b others second)
+
+each_weaker : (test other : ℕ → Bool) (text : List ℕ)
+    → ((byte : ℕ) → test byte ≡ true → other byte ≡ true)
+    → Each test text
+    → Each other text
+each_weaker _ _ [] _ _ = tt
+each_weaker test other (byte ∷ rest) weaker (first, others) =
+    (weaker byte first, each_weaker test other rest weaker others)
+
+every_of_each : (test : ℕ → Bool) (text : List ℕ) → Each test text → every test text ≡ true
+every_of_each _ [] _ = refl
+every_of_each test (byte ∷ rest) (first, others) = all_two _ _ first (every_of_each test rest others)
+
+-- ---- Finding a byte that the text before it can't hold
+
+index_past : (test : ℕ → Bool) (mark : ℕ) (front back : List ℕ)
+    → test mark ≡ false
+    → Each test front
+    → index_of mark (front ++ mark ∷ back) ≡ length front
+index_past _ mark [] back _ _ = grind
+index_past test mark (byte ∷ rest) back fails (first, others) =
+    grind (differs test mark byte fails first, index_past test mark rest back fails others)
+
+index_absent : (test : ℕ → Bool) (mark : ℕ) (text : List ℕ)
+    → test mark ≡ false
+    → Each test text
+    → index_of mark text ≡ length text
+index_absent _ _ [] _ _ = refl
+index_absent test mark (byte ∷ rest) fails (first, others) =
+    grind (differs test mark byte fails first, index_absent test mark rest fails others)
+
+-- What is around the mark, when the text before it can't hold one.
+mod _ (test : ℕ → Bool) (mark : ℕ) (front back : List ℕ) (fails : test mark ≡ false)
+    (passes : Each test front) where
+  before_mark : before mark (front ++ mark ∷ back) ≡ front
+  before_mark =
+      ap (λ count. take count (front ++ mark ∷ back)) (index_past test mark front back fails passes)
+      ∙ take_left front (mark ∷ back)
+
+  after_mark : after mark (front ++ mark ∷ back) ≡ back
+  after_mark =
+      ap (λ count. drop (suc count) (front ++ mark ∷ back))
+        (index_past test mark front back fails passes)
+      ∙ drop_past front
+    where
+      drop_past : (text : List ℕ) → drop (suc (length text)) (text ++ mark ∷ back) ≡ back
+      drop_past [] = refl
+      drop_past (_ ∷ rest) = drop_past rest
+
+  since_mark : since mark (front ++ mark ∷ back) ≡ mark ∷ back
+  since_mark =
+      ap (λ count. drop count (front ++ mark ∷ back)) (index_past test mark front back fails passes)
+      ∙ drop_left front (mark ∷ back)
+
+-- The same, when no mark follows.
+mod _ (test : ℕ → Bool) (mark : ℕ) (text : List ℕ) (fails : test mark ≡ false)
+    (passes : Each test text) where
+  before_none : before mark text ≡ text
+  before_none =
+      ap (λ count. take count text) (index_absent test mark text fails passes) ∙ take-length text
+
+  since_none : since mark text ≡ []
+  since_none =
+      ap (λ count. drop count text) (index_absent test mark text fails passes) ∙ drop-length text
+
+-- ---- Each part passes its test
+
+method_passes : (text : List ℕ) → Each is_upper text → 0 < length text → is_method text ≡ true
+method_passes text passes some =
+    all_two _ _ ((ltb-eq-true_iff 0 (length text)).1 some) (every_of_each is_upper text passes)
+
+version_passes : (text : List ℕ) → (text ≡ http_1_1) ⊎ (text ≡ http_1_0) → is_version text ≡ true
+version_passes text (inl is) = subst (λ it. is_version it ≡ true) (sym is) refl
+version_passes text (inr is) = subst (λ it. is_version it ≡ true) (sym is) refl
+
+-- A part that the text has, it still has after one more byte in front.
+has_later : (part : List ℕ) (byte : ℕ) (text : List ℕ) → Has part text → Has part (byte ∷ text)
+has_later _ byte _ (left, right, is) = (byte ∷ left, right, ap (byte ∷◌) is)
+
+not_doubled : (previous byte : ℕ) (rest : List ℕ)
+    → ¬ Has (bytes "..") (previous ∷ byte ∷ rest)
+    → ¬ Has (bytes "//") (previous ∷ byte ∷ rest)
+    → not (doubles previous byte) ≡ true
+not_doubled previous byte rest no_dots no_slashes = go (doubles previous byte) refl
+  where
+    go : (answer : Bool) → doubles previous byte ≡ answer → not answer ≡ true
+    go false _ = refl
+    go true is =
+        let (again, marked) = both _ _ is in
+        let repeats = is_same byte previous again in
+        elim (either _ _ marked) [
+          | inl dot ↦ absurd (no_dots ([], rest, cc only (repeats, is_same byte b'.' dot)))
+          | inr slash ↦ absurd (no_slashes ([], rest, cc only (repeats, is_same byte b'/' slash)))
+        ]
+
+-- Pieces that are each right, and that say no pair, are written as a clean path.
+clean_if_right : (previous : ℕ) (pieces : List Piece)
+    → Right pieces
+    → ¬ Has (bytes "..") (previous ∷ said pieces)
+    → ¬ Has (bytes "//") (previous ∷ said pieces)
+    → clean 0 0 previous (written pieces) ≡ true
+clean_if_right _ [] _ _ _ = refl
+clean_if_right previous (plain byte ∷ rest) (as_it_is, others) no_dots no_slashes =
+    subst
+      (λ test.
+        cond test (clean 2 0 previous (written rest))
+          (is_path_byte byte && not (doubles previous byte) && clean 0 0 byte (written rest))
+        ≡ true)
+      (sym (plain_is_no_percent byte as_it_is))
+      (all_two _ _ (all_two _ _ as_it_is (not_doubled previous byte (said rest) no_dots no_slashes))
+        (clean_if_right byte rest others (λ has. no_dots (has_later _ previous _ has))
+          (λ has. no_slashes (has_later _ previous _ has))))
+clean_if_right previous (code high low ∷ rest) (hex_high, hex_low, coded, others) no_dots no_slashes =
+    all_two _ _ hex_high
+      (all_two _ _ (all_two _ _ hex_low coded)
+        (clean_if_right (16 * hex high + hex low) rest others
+          (λ has. no_dots (has_later _ previous _ has))
+          (λ has. no_slashes (has_later _ previous _ has))))
+
+-- A pair after a byte that isn't its mark is in the rest.
+has_before : (mark previous : ℕ) (text : List ℕ)
+    → eqb mark previous ≡ false
+    → Has [ mark, mark ] (previous ∷ text)
+    → Has [ mark, mark ] text
+has_before mark previous text other ([], right, is) =
+    let led : mark ≡ previous = cc only is in
+    absurd (cc only (ap (λ it. eqb mark it) led, other, same_byte mark))
+has_before _ _ _ _ (_ ∷ left, right, is) = (left, right, cc only is)
+
+path_passes : (path : List ℕ)
+    → (tail : List ℕ) × (path ≡ b'/' ∷ tail)
+    → (pieces : List Piece)
+    → path ≡ written pieces
+    → Right pieces
+    → ¬ Has (bytes "..") (said pieces)
+    → ¬ Has (bytes "//") (said pieces)
+    → utf8 0 0 (said pieces) ≡ true
+    → is_path path ≡ true
+path_passes path (tail, is) pieces wrote right no_dots no_slashes lettered =
+    all_two _ _
+      (all_two _ _ (subst (λ text. is_prefix (bytes "/") text ≡ true) (sym is) refl)
+        (subst (λ text. clean 0 0 0 text ≡ true) (sym wrote)
+          (clean_if_right 0 pieces right (λ has. no_dots (has_before b'.' 0 _ refl has))
+            (λ has. no_slashes (has_before b'/' 0 _ refl has)))))
+      (subst (λ text. utf8 0 0 text ≡ true) (sym (decode_pieces path pieces wrote right)) lettered)
+
+-- ---- The bytes that a path is written with
+
+-- The bytes that a path may write as they are, and `%`.
+abbrev is_written_byte : ℕ → Bool
+is_written_byte byte = is_path_byte byte || eqb byte b'%'
+
+written_if_plain : (byte : ℕ) → is_path_byte byte ≡ true → is_written_byte byte ≡ true
+written_if_plain byte ok = grind_qf
+
+written_if_hex : (byte : ℕ) → is_hex byte ≡ true → is_written_byte byte ≡ true
+written_if_hex byte ok = grind_qf
+
+written_bytes : (pieces : List Piece) → Right pieces → Each is_written_byte (written pieces)
+written_bytes [] _ = tt
+written_bytes (plain byte ∷ rest) (as_it_is, others) =
+    (written_if_plain byte as_it_is, written_bytes rest others)
+written_bytes (code high low ∷ rest) (hex_high, hex_low, _, others) =
+    (refl, (written_if_hex high hex_high, (written_if_hex low hex_low, written_bytes rest others)))
+
+-- ---- What one test says of another
+
+prints_if_written : (byte : ℕ) → is_written_byte byte ≡ true → is_visible byte ≡ true
+prints_if_written byte ok = grind_qf
+
+-- No line feed.
+abbrev no_feed : ℕ → Bool
+no_feed byte = not (eqb byte b'\n')
+
+no_feed_if_upper : (byte : ℕ) → is_upper byte ≡ true → no_feed byte ≡ true
+no_feed_if_upper byte upper = grind_qf
+
+no_feed_if_visible : (byte : ℕ) → is_visible byte ≡ true → no_feed byte ≡ true
+no_feed_if_visible byte visible = grind_qf
+
+-- ---- A target is its path and its query
+
+target_parts : (path query : List ℕ)
+    → Each is_written_byte path
+    → (query ≡ []) ⊎ ((tail : List ℕ) × (query ≡ b'?' ∷ tail))
+    → (before b'?' (path ++ query) ≡ path) × (since b'?' (path ++ query) ≡ query)
+target_parts path query wrote (inl empty) =
+    subst (λ it. (before b'?' (path ++ it) ≡ path) × (since b'?' (path ++ it) ≡ it)) (sym empty)
+      (subst (λ text. (before b'?' text ≡ path) × (since b'?' text ≡ [])) (sym (append-nil path))
+        (before_none is_written_byte b'?' path refl wrote,
+          since_none is_written_byte b'?' path refl wrote))
+target_parts path query wrote (inr (tail, is)) =
+    subst (λ it. (before b'?' (path ++ it) ≡ path) × (since b'?' (path ++ it) ≡ it)) (sym is)
+      (before_mark is_written_byte b'?' path tail refl wrote,
+        since_mark is_written_byte b'?' path tail refl wrote)
+
+-- ---- The line
+
+mod _ (method path query version : List ℕ)
+    (capitals : Each is_upper method)
+    (named : 0 < length method)
+    (rooted : (tail : List ℕ) × (path ≡ b'/' ∷ tail))
+    (pieces : List Piece)
+    (wrote : path ≡ written pieces)
+    (right : Right pieces)
+    (no_dots : ¬ Has (bytes "..") (said pieces))
+    (no_slashes : ¬ Has (bytes "//") (said pieces))
+    (lettered : utf8 0 0 (said pieces) ≡ true)
+    (asked : (query ≡ []) ⊎ ((tail : List ℕ) × (query ≡ b'?' ∷ tail)))
+    (visible : Each is_visible query)
+    (versioned : (version ≡ http_1_1) ⊎ (version ≡ http_1_0)) where
+  abbrev target : List ℕ
+  target = path ++ query
+
+  abbrev line : List ℕ
+  line = line_of method path query version
+
+  path_is_written : Each is_written_byte path
+  path_is_written = subst (Each is_written_byte) (sym wrote) (written_bytes pieces right)
+
+  target_prints : Each is_visible target
+  target_prints =
+      each_append is_visible path query
+        (each_weaker is_written_byte is_visible path prints_if_written path_is_written) visible
+
+  is_target : target_of line ≡ target
+  is_target =
+      ap (before b' ') (after_mark is_upper b' ' method (target ++ b' ' ∷ version) refl capitals)
+      ∙ before_mark is_visible b' ' target version refl target_prints
+
+  is_its_version : version_of line ≡ version
+  is_its_version =
+      ap (after b' ') (after_mark is_upper b' ' method (target ++ b' ' ∷ version) refl capitals)
+      ∙ after_mark is_visible b' ' target version refl target_prints
+
+  is_its_method : method_of line ≡ method
+  is_its_method = before_mark is_upper b' ' method (target ++ b' ' ∷ version) refl capitals
+
+  is_its_path : path_of line ≡ path
+  is_its_path = ap (before b'?') is_target ∙ (target_parts path query path_is_written asked).0
+
+  is_its_query : query_of line ≡ query
+  is_its_query = ap (since b'?') is_target ∙ (target_parts path query path_is_written asked).1
+
+  line_passes : well_formed line ≡ true
+  line_passes =
+      all_two _ _
+        (all_two _ _
+          (all_two _ _ (ap is_version is_its_version ∙ version_passes version versioned)
+            (ap is_method is_its_method ∙ method_passes method capitals named))
+          (ap is_path is_its_path ∙ path_passes path rooted pieces wrote right no_dots no_slashes lettered))
+        (ap (every is_visible) is_its_query ∙ every_of_each is_visible query visible)
+
+  version_has_no_feed : Each no_feed version
+  version_has_no_feed = elim versioned [
+    | inl is ↦ subst (Each no_feed) (sym is) (each_of_every no_feed http_1_1 refl)
+    | inr is ↦ subst (Each no_feed) (sym is) (each_of_every no_feed http_1_0 refl)
+  ]
+
+  line_has_no_feed : Each no_feed line
+  line_has_no_feed =
+      each_append no_feed method (b' ' ∷ (target ++ b' ' ∷ version))
+        (each_weaker is_upper no_feed method no_feed_if_upper capitals)
+        (refl,
+          each_append no_feed target (b' ' ∷ version)
+            (each_weaker is_visible no_feed target no_feed_if_visible target_prints)
+            (refl, version_has_no_feed))
+
+-- ---- The rules
+
+prefix_of_append : (prefix more : List ℕ) → is_prefix prefix (prefix ++ more) ≡ true
+prefix_of_append [] _ = refl
+prefix_of_append (byte ∷ prefix) more = all_two _ _ grind (prefix_of_append prefix more)
+
+any_passes : (rules : List (List ℕ)) (line rule more : List ℕ)
+    → In rule rules
+    → rule ++ more ≡ line
+    → any_prefix rules line ≡ true
+any_passes [] _ _ _ none _ = absurd none
+any_passes (first ∷ others) line rule more (inl is) starts =
+    one_of_two _ _
+      (inl
+        (subst (λ it. is_prefix it line ≡ true) is
+          (subst (λ text. is_prefix rule text ≡ true) starts (prefix_of_append rule more))))
+any_passes (first ∷ others) line rule more (inr later) starts =
+    one_of_two _ _ (inr (any_passes others line rule more later starts))
+
+-- ---- The head
+
+pub admits_it : (rules : List (List ℕ)) (head : List ℕ) → Admitted rules head → admits rules head ≡ true
+admits_it rules head it =
+    let whole_line = line_of it.method it.path it.query it.version in
+    let whole = whole_line ++ b'\n' ∷ it.rest in
+    let no_feeds =
+      line_has_no_feed it.method it.path it.query it.version it.capitals it.named it.rooted it.pieces
+        it.wrote it.right it.no_dots it.no_slashes it.lettered it.asked it.visible it.versioned in
+    let found = index_past no_feed b'\n' whole_line it.rest refl no_feeds in
+    let is_line = before_mark no_feed b'\n' whole_line it.rest refl no_feeds in
+    let ended : ltb (index_of b'\n' whole) (length whole) ≡ true =
+      (ltb-eq-true_iff _ _).1 (omega only (found, length-append whole_line (b'\n' ∷ it.rest))) in
+    let formed : well_formed (before b'\n' whole) ≡ true =
+      ap well_formed is_line
+      ∙ line_passes it.method it.path it.query it.version it.capitals it.named it.rooted it.pieces
+          it.wrote it.right it.no_dots it.no_slashes it.lettered it.asked it.visible it.versioned in
+    let ruled : any_prefix rules (before b'\n' whole) ≡ true =
+      ap (any_prefix rules) is_line ∙ any_passes rules whole_line it.rule it.more it.listed it.starts in
+    subst (λ text. admits rules text ≡ true) (sym it.parts)
+      (all_two _ _ (all_two _ _ ended formed) ruled)

@@ -1,0 +1,20 @@
+{
+  "name": "Rattle",
+  "mounts": {
+    "std": "../../upstream/antt/lib",
+    "native": "../../upstream/antt/lib/native",
+    "text": "../../upstream/antt/lib/native-text",
+    "RattleDenotation": "../../upstream/rattle/logic/semantics/denotation",
+    "RattleDescriptions": "../../upstream/rattle/logic/descriptions",
+    "RattleGenerated": "../../upstream/rattle/logic/generated",
+    "RattleGuarantees": "../../upstream/rattle/logic/guarantees",
+    "RattleIntegers": "../../upstream/rattle/logic/semantics/integers",
+    "RattleLanguage": "../../upstream/rattle/logic/semantics/language",
+    "RattleStatements": "../../upstream/rattle/logic/statements"
+  },
+  "native-extensions": [
+    "nat",
+    "char",
+    "string"
+  ]
+}
